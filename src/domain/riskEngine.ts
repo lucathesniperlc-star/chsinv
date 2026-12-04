@@ -4,6 +4,8 @@ import {
   AttributionEffect,
   AttributionLevel,
   AttributionResult,
+  BatchScenarioPortfolioImpact,
+  BatchScenarioRunResult,
   ExecutionAlgo,
   Instrument,
   MarketQuote,
@@ -266,6 +268,56 @@ export function runStressScenario(
     postShockNav: Number((snapshot.totalMarketValue + totalStressPnl).toFixed(2)),
     topContributors: contributors.slice(0, 6),
     assumptions,
+    reproducible: true,
+  };
+}
+
+export function runBatchStressScenario(
+  snapshots: PortfolioSnapshot[],
+  instruments: Instrument[],
+  scenario: StressScenario,
+  modelVersionId = RISK_MODEL_VERSION
+): BatchScenarioRunResult {
+  const results: BatchScenarioPortfolioImpact[] = [];
+  let totalPreShockNav = 0;
+  let totalStressPnl = 0;
+
+  for (const snap of snapshots) {
+    const res = runStressScenario(snap, instruments, scenario, modelVersionId);
+    const worst = [...res.topContributors].sort((a, b) => a.contribution - b.contribution)[0];
+    totalPreShockNav += snap.totalMarketValue;
+    totalStressPnl += res.stressPnl;
+    results.push({
+      portfolioId: snap.portfolioId,
+      portfolioName: snap.portfolioName,
+      baseCurrency: snap.baseCurrency,
+      preShockNav: Number(snap.totalMarketValue.toFixed(2)),
+      stressPnl: res.stressPnl,
+      stressPnlPct: res.stressPnlPct,
+      postShockNav: res.postShockNav,
+      worstPositionSymbol: worst?.symbol ?? 'CASH',
+      worstPositionPnl: worst?.contribution ?? 0,
+    });
+  }
+
+  results.sort((a, b) => a.stressPnl - b.stressPnl);
+
+  const totalPostShockNav = Number((totalPreShockNav + totalStressPnl).toFixed(2));
+  const aggregateStressPnlPct =
+    totalPreShockNav > 0 ? Number((totalStressPnl / totalPreShockNav).toFixed(4)) : 0;
+
+  return {
+    batchRunId: `batch_${scenario.scenarioVersionId}_${snapshots.length}`,
+    scenarioVersionId: scenario.scenarioVersionId,
+    scenarioName: scenario.name,
+    modelVersionId,
+    asOfDate: snapshots[0]?.asOfDate ?? '2026-12-04',
+    portfolioCount: snapshots.length,
+    totalPreShockNav: Number(totalPreShockNav.toFixed(2)),
+    totalStressPnl: Number(totalStressPnl.toFixed(2)),
+    aggregateStressPnlPct,
+    totalPostShockNav,
+    results,
     reproducible: true,
   };
 }

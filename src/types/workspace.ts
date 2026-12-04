@@ -9,6 +9,7 @@ import {
   ComplianceRule,
   CorporateAction,
   DataException,
+  DataQualityScorecard,
   DataSourceHealth,
   DomainEventRecord,
   Instrument,
@@ -93,6 +94,7 @@ export interface WorkspaceData {
   authSession: AuthSessionInfo;
   observability: ObservabilitySnapshot;
   aiEvalReport: AiEvaluationReport;
+  dqScorecard: DataQualityScorecard;
 }
 
 export type WorkspaceTab =

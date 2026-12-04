@@ -17,6 +17,7 @@ import {
 import { globalWorkspaceSearch, GlobalSearchHit } from './domain/policyEngine';
 import {
   AuthSessionInfo,
+  BatchScenarioRunResult,
   CopilotResponse,
   ExecutionAlgo,
   OmsDispatchReceipt,
@@ -576,6 +577,14 @@ export default function App() {
                 });
                 await refreshWorkspace();
               }}
+              onEvaluateAlerts={async () => {
+                const res = await apiFetch<{ triggeredCount: number }>('/api/alerts/evaluate', {
+                  method: 'POST',
+                  body: JSON.stringify({}),
+                });
+                await refreshWorkspace();
+                return res;
+              }}
             />
           )}
 
@@ -605,6 +614,17 @@ export default function App() {
                     customShocks,
                     whatIfTrades: activeProp?.trades ?? [],
                   }),
+                });
+                await refreshWorkspace();
+                return res;
+              }}
+              onRunBatchScenario={async ({ scenarioVersionId, customShocks }) => {
+                const res = await apiFetch<{
+                  batchResult: BatchScenarioRunResult;
+                  skippedRestrictedIds: string[];
+                }>('/api/risk/batch-scenario', {
+                  method: 'POST',
+                  body: JSON.stringify({ scenarioVersionId, customShocks }),
                 });
                 await refreshWorkspace();
                 return res;
@@ -639,6 +659,13 @@ export default function App() {
                 await apiFetch(`/api/approvals/${approvalId}/decision`, {
                   method: 'POST',
                   body: JSON.stringify({ approve, note }),
+                });
+                await refreshWorkspace();
+              }}
+              onEscalateApproval={async (approvalId, escalatedTo) => {
+                await apiFetch(`/api/approvals/${approvalId}/escalate`, {
+                  method: 'POST',
+                  body: JSON.stringify({ escalatedTo }),
                 });
                 await refreshWorkspace();
               }}
@@ -749,6 +776,25 @@ export default function App() {
                 }>('/api/governance/tenant-exit');
                 await refreshWorkspace();
                 return res;
+              }}
+              onEvaluateExcelUdf={async (formula) => {
+                const res = await apiFetch<{
+                  result: {
+                    formula: string;
+                    fnName: string;
+                    entitled: boolean;
+                    displayValue: string;
+                    numericValue?: number;
+                    unit?: string;
+                    asOfDate: string;
+                    reason: string;
+                  };
+                }>('/api/excel/udf', {
+                  method: 'POST',
+                  body: JSON.stringify({ formula }),
+                });
+                await refreshWorkspace();
+                return res.result;
               }}
             />
           )}

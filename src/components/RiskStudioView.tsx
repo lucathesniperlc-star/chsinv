@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { ArrowRight, Play, ShieldCheck, SlidersHorizontal } from 'lucide-react';
+import { ArrowRight, Layers, Play, ShieldCheck, SlidersHorizontal } from 'lucide-react';
 import {
+  BatchScenarioRunResult,
   OptimizationConstraints,
   OptimizationResult,
   ScenarioRunResult,
@@ -34,6 +35,23 @@ interface RiskStudioViewProps {
     historicalResult: ScenarioRunResult;
     proposedResult: ScenarioRunResult | null;
   }>;
+  onRunBatchScenario?: (payload: {
+    scenarioVersionId: string;
+    customShocks?: {
+      equityPct: number;
+      ratesBps: number;
+      techGrowthPct: number;
+      creditSpreadBps?: number;
+      physicalRiskPct?: number;
+      usdFxPct: number;
+      volatilityPts?: number;
+      inflationBps?: number;
+      liquidityHaircutPct?: number;
+    };
+  }) => Promise<{
+    batchResult: BatchScenarioRunResult;
+    skippedRestrictedIds: string[];
+  }>;
   onOptimizePortfolio: (payload: {
     portfolioId: string;
     constraints: OptimizationConstraints;
@@ -46,6 +64,7 @@ export const RiskStudioView: React.FC<RiskStudioViewProps> = ({
   selectedPortfolioId,
   onSelectPortfolio,
   onRunScenario,
+  onRunBatchScenario,
   onOptimizePortfolio,
   onSendOptimizedTradesToWhatIf,
 }) => {
@@ -74,7 +93,12 @@ export const RiskStudioView: React.FC<RiskStudioViewProps> = ({
     historicalResult: ScenarioRunResult;
     proposedResult: ScenarioRunResult | null;
   } | null>(null);
+  const [batchOutput, setBatchOutput] = useState<{
+    batchResult: BatchScenarioRunResult;
+    skippedRestrictedIds: string[];
+  } | null>(null);
   const [running, setRunning] = useState(false);
+  const [batchRunning, setBatchRunning] = useState(false);
 
   // Constrained Optimizer state (FR-410)
   const [maxTePct, setMaxTePct] = useState(5.5);
@@ -98,31 +122,47 @@ export const RiskStudioView: React.FC<RiskStudioViewProps> = ({
     (p) => p.portfolioId === current.portfolio.portfolioId
   );
 
+  const buildCustomShocks = () =>
+    selectedScenarioId === 'scv_custom'
+      ? {
+          equityPct: customEquity / 100,
+          ratesBps: customRates,
+          techGrowthPct: customTech / 100,
+          creditSpreadBps: customCreditBps,
+          physicalRiskPct: customPhysicalPct / 100,
+          usdFxPct: customFxPct / 100,
+          volatilityPts: customVolPts,
+          inflationBps: customInflationBps,
+          liquidityHaircutPct: customLiquidityPct / 100,
+        }
+      : undefined;
+
   const handleRun = async () => {
     setRunning(true);
     try {
       const res = await onRunScenario({
         portfolioId: current.portfolio.portfolioId,
         scenarioVersionId: selectedScenarioId,
-        customShocks:
-          selectedScenarioId === 'scv_custom'
-            ? {
-                equityPct: customEquity / 100,
-                ratesBps: customRates,
-                techGrowthPct: customTech / 100,
-                creditSpreadBps: customCreditBps,
-                physicalRiskPct: customPhysicalPct / 100,
-                usdFxPct: customFxPct / 100,
-                volatilityPts: customVolPts,
-                inflationBps: customInflationBps,
-                liquidityHaircutPct: customLiquidityPct / 100,
-              }
-            : undefined,
+        customShocks: buildCustomShocks(),
         includeProposedProposal: includeProposed && Boolean(activeProposal),
       });
       setScenarioOutput(res);
     } finally {
       setRunning(false);
+    }
+  };
+
+  const handleRunBatch = async () => {
+    if (!onRunBatchScenario) return;
+    setBatchRunning(true);
+    try {
+      const res = await onRunBatchScenario({
+        scenarioVersionId: selectedScenarioId,
+        customShocks: buildCustomShocks(),
+      });
+      setBatchOutput(res);
+    } finally {
+      setBatchRunning(false);
     }
   };
 
@@ -339,10 +379,20 @@ export const RiskStudioView: React.FC<RiskStudioViewProps> = ({
               type="button"
               disabled={running}
               onClick={handleRun}
-              className="px-4 py-2 text-xs font-semibold text-white bg-blue-800 rounded-md hover:bg-blue-900 inline-flex items-center gap-1.5 disabled:opacity-50"
+              className="px-4 py-2 text-xs font-semibold text-white bg-blue-800 rounded-md hover:bg-blue-900 inline-flex items-center gap-1.5 disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <Play className="w-3.5 h-3.5" /> Run Stress Scenario
             </button>
+            {onRunBatchScenario && (
+              <button
+                type="button"
+                disabled={batchRunning}
+                onClick={handleRunBatch}
+                className="px-3.5 py-2 text-xs font-semibold text-blue-900 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 inline-flex items-center gap-1.5 disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                <Layers className="w-3.5 h-3.5" /> {batchRunning ? 'Running Batch...' : 'Run Batch Across Entitled Mandates'}
+              </button>
+            )}
           </div>
         </div>
 
@@ -641,6 +691,109 @@ export const RiskStudioView: React.FC<RiskStudioViewProps> = ({
               {scenarioOutput.currentResult.assumptions.map((a, idx) => (
                 <div key={idx}>· {a}</div>
               ))}
+            </div>
+          </div>
+        )}
+
+        {batchOutput && (
+          <div className="border-t border-slate-200 pt-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold text-slate-900">
+                  Batch Multi-Portfolio Stress Impact · {batchOutput.batchResult.scenarioName}
+                </h3>
+                <p className="text-[11px] text-slate-500 font-mono">
+                  Run {batchOutput.batchResult.batchRunId} · Model {batchOutput.batchResult.modelVersionId} ·{' '}
+                  {batchOutput.batchResult.portfolioCount} entitled portfolio(s) evaluated
+                  {batchOutput.skippedRestrictedIds.length > 0
+                    ? ` · ${batchOutput.skippedRestrictedIds.length} restricted mandate excluded by ABAC (${batchOutput.skippedRestrictedIds.map((id) => id.toUpperCase()).join(', ')})`
+                    : ''}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <div className="bg-slate-50 border border-slate-200 rounded p-3">
+                <div className="text-[11px] text-slate-500">Aggregate Pre-Shock AUM</div>
+                <div className="text-base font-semibold font-mono tabular-nums text-slate-900 mt-0.5">
+                  {formatCurrency(batchOutput.batchResult.totalPreShockNav, 'USD', true)}
+                </div>
+              </div>
+              <div className="bg-slate-50 border border-slate-200 rounded p-3">
+                <div className="text-[11px] text-slate-500">Aggregate Stress P&L</div>
+                <div
+                  className={`text-base font-semibold font-mono tabular-nums mt-0.5 ${
+                    batchOutput.batchResult.totalStressPnl >= 0 ? 'text-emerald-700' : 'text-red-700'
+                  }`}
+                >
+                  {formatSignedCurrency(batchOutput.batchResult.totalStressPnl, 'USD', true)} (
+                  {formatPct(batchOutput.batchResult.aggregateStressPnlPct, true)})
+                </div>
+              </div>
+              <div className="bg-slate-50 border border-slate-200 rounded p-3">
+                <div className="text-[11px] text-slate-500">Aggregate Post-Shock AUM</div>
+                <div className="text-base font-semibold font-mono tabular-nums text-slate-900 mt-0.5">
+                  {formatCurrency(batchOutput.batchResult.totalPostShockNav, 'USD', true)}
+                </div>
+              </div>
+            </div>
+
+            <div className="border border-slate-200 rounded overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 text-[11px] font-medium text-slate-500 bg-slate-50">
+                    <th className="py-2 px-3">Mandate</th>
+                    <th className="py-2 px-3">CCY</th>
+                    <th className="py-2 px-3 text-right">Pre-Shock NAV</th>
+                    <th className="py-2 px-3 text-right">Stress P&L ($)</th>
+                    <th className="py-2 px-3 text-right">Stress P&L (%)</th>
+                    <th className="py-2 px-3 text-right">Post-Shock NAV</th>
+                    <th className="py-2 px-3 text-right">Worst Contributor</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
+                  {batchOutput.batchResult.results.map((row) => (
+                    <tr key={row.portfolioId} className="hover:bg-slate-50">
+                      <td className="py-2 px-3 font-sans">
+                        <button
+                          type="button"
+                          onClick={() => onSelectPortfolio(row.portfolioId)}
+                          className="font-semibold text-blue-800 hover:underline text-left"
+                        >
+                          {row.portfolioName}
+                        </button>
+                        <span className="ml-1.5 text-[11px] font-mono text-slate-400">
+                          {row.portfolioId.toUpperCase()}
+                        </span>
+                      </td>
+                      <td className="py-2 px-3 text-slate-600">{row.baseCurrency}</td>
+                      <td className="py-2 px-3 text-right text-slate-800">
+                        {formatCurrency(row.preShockNav, 'USD', true)}
+                      </td>
+                      <td
+                        className={`py-2 px-3 text-right font-semibold ${
+                          row.stressPnl >= 0 ? 'text-emerald-700' : 'text-red-700'
+                        }`}
+                      >
+                        {formatSignedCurrency(row.stressPnl, 'USD', true)}
+                      </td>
+                      <td
+                        className={`py-2 px-3 text-right ${
+                          row.stressPnlPct >= 0 ? 'text-emerald-700' : 'text-red-700'
+                        }`}
+                      >
+                        {formatPct(row.stressPnlPct, true)}
+                      </td>
+                      <td className="py-2 px-3 text-right text-slate-900">
+                        {formatCurrency(row.postShockNav, 'USD', true)}
+                      </td>
+                      <td className="py-2 px-3 text-right text-red-700">
+                        {row.worstPositionSymbol} ({formatSignedCurrency(row.worstPositionPnl, 'USD', true)})
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </div>
         )}

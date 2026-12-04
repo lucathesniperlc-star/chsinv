@@ -391,6 +391,33 @@ export interface ScenarioRunResult {
   reproducible: true;
 }
 
+export interface BatchScenarioPortfolioImpact {
+  portfolioId: string;
+  portfolioName: string;
+  baseCurrency: string;
+  preShockNav: number;
+  stressPnl: number;
+  stressPnlPct: number;
+  postShockNav: number;
+  worstPositionSymbol: string;
+  worstPositionPnl: number;
+}
+
+export interface BatchScenarioRunResult {
+  batchRunId: string;
+  scenarioVersionId: string;
+  scenarioName: string;
+  modelVersionId: string;
+  asOfDate: string;
+  portfolioCount: number;
+  totalPreShockNav: number;
+  totalStressPnl: number;
+  aggregateStressPnlPct: number;
+  totalPostShockNav: number;
+  results: BatchScenarioPortfolioImpact[];
+  reproducible: true;
+}
+
 export type AttributionLevel = 'sector' | 'country' | 'currency' | 'factor';
 
 export interface AttributionEffect {
@@ -649,9 +676,12 @@ export interface ApprovalItem {
   requestedAt: string;
   portfolioId: string;
   impact: 'HIGH' | 'MEDIUM';
-  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  status: 'PENDING' | 'ESCALATED' | 'APPROVED' | 'REJECTED';
   requiredApprovers: Role[];
   payloadSummary: string;
+  slaDueAt?: string;
+  escalatedAt?: string;
+  escalatedTo?: string;
   decisionBy?: string;
   decisionNote?: string;
 }
@@ -1015,4 +1045,20 @@ export interface AiEvaluationReport {
   overallPass: boolean;
   cases: AiEvalCaseResult[];
 }
+
+export interface DataQualityThresholdMetric {
+  metricId: string;
+  label: string;
+  observedDisplay: string;
+  targetDisplay: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface DataQualityScorecard {
+  overallPassCount: number;
+  totalMetrics: number;
+  metrics: DataQualityThresholdMetric[];
+}
+
 

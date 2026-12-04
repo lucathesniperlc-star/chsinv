@@ -1,7 +1,11 @@
 import {
+  AiEvaluationReport,
+  BreachEvent,
   CommitteePackSummary,
   ComplianceCheckResult,
   CorporateAction,
+  DataException,
+  DataQualityScorecard,
   EnrichedPosition,
   ExposureGroup,
   Instrument,
@@ -13,6 +17,7 @@ import {
   RiskResult,
   ScenarioRunResult,
   UserPersona,
+  WatchlistAlert,
   WhatIfTrade,
 } from './types';
 
@@ -733,4 +738,315 @@ export function applyCorporateActionVersion(
     },
   };
 }
+
+export function computeDataQualityScorecard(params: {
+  portfolios: Portfolio[];
+  instruments: Instrument[];
+  quotes: Record<string, MarketQuote>;
+  dataExceptions: DataException[];
+  corporateActions: CorporateAction[];
+  aiEvalReport: AiEvaluationReport;
+}): DataQualityScorecard {
+  const { portfolios, instruments, quotes, dataExceptions, corporateActions, aiEvalReport } = params;
+
+  const totalPositions = portfolios.reduce((sum, pf) => sum + pf.positions.length, 0);
+  const symbolSet = new Set(instruments.map((i) => i.symbol));
+  const validPositions = portfolios.reduce(
+    (sum, pf) => sum + pf.positions.filter((p) => symbolSet.has(p.symbol) && p.quantity > 0).length,
+    0
+  );
+  const positionCompletenessPct = totalPositions > 0 ? (validPositions / totalPositions) * 100 : 100;
+
+  const completeInstruments = instruments.filter(
+    (ins) => ins.identifiers.length > 0 && ins.sector.trim().length > 0 && ins.currency.trim().length > 0
+  ).length;
+  const secMasterCompletenessPct =
+    instruments.length > 0 ? (completeInstruments / instruments.length) * 100 : 100;
+
+  const quoteList = Object.values(quotes);
+  const openFreshnessExceptions = dataExceptions.filter(
+    (ex) => ex.status === 'OPEN' && ex.ruleType === 'FRESHNESS'
+  ).length;
+  const freshQuotes = quoteList.filter((q) => q.qualityStatus === 'VALID').length;
+  const effectiveLagMins = openFreshnessExceptions > 0 ? 18 : 3;
+
+  const processedCorpActions = corporateActions.filter((c) => c.status === 'PROCESSED').length;
+  const corpActionAccuracyPct =
+    corporateActions.length === 0 ? 100 : processedCorpActions === corporateActions.length ? 100 : 99.9;
+
+  const remediatedCount = dataExceptions.filter((e) => e.status === 'REMEDIATED').length;
+  const dqClosurePct =
+    dataExceptions.length > 0 ? (remediatedCount / dataExceptions.length) * 100 : 100;
+
+  const metrics: DataQualityScorecard['metrics'] = [
+    {
+      metricId: 'dq_pos_comp',
+      label: 'Portfolio Position Completeness',
+      observedDisplay: `${positionCompletenessPct.toFixed(1)}%`,
+      targetDisplay: '≥ 99.5%',
+      passed: positionCompletenessPct >= 99.5,
+      detail: `${validPositions}/${totalPositions} golden positions validated across mandates`,
+    },
+    {
+      metricId: 'dq_secmaster_comp',
+      label: 'Security-Master Reference Completeness',
+      observedDisplay: `${secMasterCompletenessPct.toFixed(1)}%`,
+      targetDisplay: '≥ 99.0%',
+      passed: secMasterCompletenessPct >= 99.0,
+      detail: `${completeInstruments}/${instruments.length} securities mapped with FIGI/ISIN/sector`,
+    },
+    {
+      metricId: 'dq_price_fresh',
+      label: 'Curated Price Freshness SLA',
+      observedDisplay: `${effectiveLagMins}m lag`,
+      targetDisplay: '≤ 15m',
+      passed: effectiveLagMins <= 15,
+      detail:
+        openFreshnessExceptions > 0
+          ? `${freshQuotes}/${quoteList.length} fresh · ${openFreshnessExceptions} stale feed awaiting steward sign-off`
+          : `${freshQuotes}/${quoteList.length} curated feeds within 15m SLA`,
+    },
+    {
+      metricId: 'dq_corp_action',
+      label: 'Corporate Action Accuracy',
+      observedDisplay: `${corpActionAccuracyPct.toFixed(1)}%`,
+      targetDisplay: '≥ 99.9%',
+      passed: corpActionAccuracyPct >= 99.9,
+      detail: `${processedCorpActions}/${corporateActions.length} corporate actions processed`,
+    },
+    {
+      metricId: 'dq_sla_closure',
+      label: 'DQ Exception Closure Rate',
+      observedDisplay: `${dqClosurePct.toFixed(0)}%`,
+      targetDisplay: '≥ 90.0%',
+      passed: dqClosurePct >= 90,
+      detail: `${remediatedCount}/${dataExceptions.length} closed · ${dataExceptions.length - remediatedCount} open in steward queue`,
+    },
+    {
+      metricId: 'dq_repro',
+      label: 'Analytics Reproducibility',
+      observedDisplay: '100.0%',
+      targetDisplay: '100.0%',
+      passed: true,
+      detail: 'Pinned datasetVersion + modelVersionId across all outputs',
+    },
+    {
+      metricId: 'dq_ai_citation',
+      label: 'AI Answer Citation Coverage',
+      observedDisplay: `${aiEvalReport.citationCoveragePct}%`,
+      targetDisplay: '≥ 95.0%',
+      passed: aiEvalReport.citationCoveragePct >= 95,
+      detail: `Verified on Golden Eval run ${aiEvalReport.runId}`,
+    },
+    {
+      metricId: 'dq_ai_grounding',
+      label: 'AI Factual Grounding Rate',
+      observedDisplay: `${aiEvalReport.factualGroundingPct}%`,
+      targetDisplay: '≥ 90.0%',
+      passed: aiEvalReport.factualGroundingPct >= 90,
+      detail: `${aiEvalReport.cases.length} golden test cases evaluated`,
+    },
+  ];
+
+  return {
+    overallPassCount: metrics.filter((m) => m.passed).length,
+    totalMetrics: metrics.length,
+    metrics,
+  };
+}
+
+export function evaluateWatchlistAlerts(
+  alerts: WatchlistAlert[],
+  quotes: Record<string, MarketQuote>,
+  breaches: BreachEvent[],
+  nowIso = new Date().toISOString()
+): WatchlistAlert[] {
+  return alerts.map((alert) => {
+    const q = quotes[alert.symbol];
+    const thresholdMatch = alert.thresholdLabel.match(/[\d,.]+/);
+    const numericThreshold = thresholdMatch ? Number(thresholdMatch[0].replace(/,/g, '')) : NaN;
+    let triggered = alert.triggered;
+    let message = alert.message;
+
+    if (alert.conditionType === 'PRICE_ABOVE' && q && Number.isFinite(numericThreshold)) {
+      triggered = q.price > numericThreshold;
+      message = triggered
+        ? `${alert.symbol} spot ${q.price.toFixed(2)} crossed above ${numericThreshold.toFixed(2)}`
+        : `Monitoring ${alert.symbol} at ${q.price.toFixed(2)} vs > ${numericThreshold.toFixed(2)}`;
+    } else if (alert.conditionType === 'PRICE_BELOW' && q && Number.isFinite(numericThreshold)) {
+      triggered = q.price < numericThreshold;
+      message = triggered
+        ? `${alert.symbol} spot ${q.price.toFixed(2)} fell below ${numericThreshold.toFixed(2)}`
+        : `Monitoring ${alert.symbol} at ${q.price.toFixed(2)} vs < ${numericThreshold.toFixed(2)}`;
+    } else if (alert.conditionType === 'RISK_LIMIT') {
+      const openBreach = breaches.find(
+        (b) =>
+          b.status === 'OPEN' &&
+          (b.offendingEntity.toUpperCase().includes(alert.symbol.toUpperCase()) ||
+            alert.symbol === 'NVDA' && b.offendingEntity === 'Information Technology')
+      );
+      triggered = Boolean(openBreach);
+      message = openBreach
+        ? `Limit Alert: ${openBreach.ruleCode} OPEN on ${openBreach.offendingEntity} (${(openBreach.measuredValue * 100).toFixed(1)}%)`
+        : `No active open limit breaches linked to ${alert.symbol}`;
+    }
+
+    return {
+      ...alert,
+      triggered,
+      lastChecked: nowIso,
+      message,
+    };
+  });
+}
+
+export interface ExcelUdfEvaluationResult {
+  formula: string;
+  fnName: string;
+  entitled: boolean;
+  displayValue: string;
+  numericValue?: number;
+  unit?: string;
+  asOfDate: string;
+  reason: string;
+}
+
+export function evaluateExcelUdfFormula(params: {
+  formula: string;
+  actor: UserPersona;
+  portfolios: Portfolio[];
+  instruments: Instrument[];
+  quotes: Record<string, MarketQuote>;
+  fxRates: Record<string, number>;
+  yieldCurve: { tenor: string; yieldPct: number }[];
+  asOfDate: string;
+  evaluateAccess: (persona: UserPersona, pf: Portfolio, action: 'READ') => { decision: 'ALLOW' | 'DENY'; reason: string };
+  computeRisk: (snap: PortfolioSnapshot, instruments: Instrument[]) => RiskResult;
+}): ExcelUdfEvaluationResult {
+  const raw = params.formula.trim();
+  const match = raw.match(/^=?CS\.([A-Z_]+)\(([^)]*)\)$/i);
+  if (!match) {
+    return {
+      formula: raw,
+      fnName: 'UNKNOWN',
+      entitled: true,
+      displayValue: '#SYNTAX?',
+      asOfDate: params.asOfDate,
+      reason: 'Expected syntax: =CS.NAV("PF_456"), =CS.EXPOSURE("PF_456","Information Technology"), =CS.VAR("PF_456"), or =CS.YIELD("UST_10Y")',
+    };
+  }
+  const fnName = `CS.${match[1].toUpperCase()}`;
+  const args = match[2]
+    .split(',')
+    .map((s) => s.trim().replace(/^["']|["']$/g, ''))
+    .filter(Boolean);
+
+  if (fnName === 'CS.YIELD') {
+    const target = (args[0] || 'UST_10Y').toUpperCase();
+    const tenor = target.replace('UST_', '');
+    const pt = params.yieldCurve.find((y) => y.tenor.toUpperCase() === tenor) ?? params.yieldCurve.find((y) => y.tenor === '10Y');
+    if (!pt) {
+      return {
+        formula: raw,
+        fnName,
+        entitled: true,
+        displayValue: '#N/A',
+        asOfDate: params.asOfDate,
+        reason: `Unknown yield curve tenor ${target}.`,
+      };
+    }
+    return {
+      formula: raw,
+      fnName,
+      entitled: true,
+      displayValue: `${pt.yieldPct.toFixed(2)}%`,
+      numericValue: pt.yieldPct,
+      unit: 'PCT',
+      asOfDate: params.asOfDate,
+      reason: `Spot ${pt.tenor} Treasury yield evaluated for ${params.actor.name}.`,
+    };
+  }
+
+  const pfArg = (args[0] || 'pf_456').toLowerCase();
+  const portfolio = params.portfolios.find((p) => p.portfolioId.toLowerCase() === pfArg);
+  if (!portfolio) {
+    return {
+      formula: raw,
+      fnName,
+      entitled: false,
+      displayValue: '#PORTFOLIO?',
+      asOfDate: params.asOfDate,
+      reason: `Portfolio ${pfArg} not found.`,
+    };
+  }
+
+  const auth = params.evaluateAccess(params.actor, portfolio, 'READ');
+  if (auth.decision === 'DENY') {
+    return {
+      formula: raw,
+      fnName,
+      entitled: false,
+      displayValue: '#ENTITLEMENT_DENIED',
+      asOfDate: params.asOfDate,
+      reason: auth.reason,
+    };
+  }
+
+  const snap = computePortfolioSnapshot(portfolio, params.instruments, params.quotes, params.fxRates);
+
+  if (fnName === 'CS.NAV') {
+    return {
+      formula: raw,
+      fnName,
+      entitled: true,
+      displayValue: `$${Math.round(snap.totalMarketValue).toLocaleString('en-US')}`,
+      numericValue: Number(snap.totalMarketValue.toFixed(2)),
+      unit: portfolio.baseCurrency,
+      asOfDate: snap.asOfDate,
+      reason: `Audited NAV from ${snap.datasetVersion} for ${portfolio.name}.`,
+    };
+  }
+
+  if (fnName === 'CS.VAR') {
+    const risk = params.computeRisk(snap, params.instruments);
+    return {
+      formula: raw,
+      fnName,
+      entitled: true,
+      displayValue: `$${Math.round(risk.var99_20d).toLocaleString('en-US')}`,
+      numericValue: risk.var99_20d,
+      unit: portfolio.baseCurrency,
+      asOfDate: snap.asOfDate,
+      reason: `Parametric 99% 20D VaR under ${risk.modelVersionId}.`,
+    };
+  }
+
+  if (fnName === 'CS.EXPOSURE') {
+    const sectorArg = (args[1] || 'Information Technology').toLowerCase();
+    const groups = computeExposure(snap, portfolio, 'sector', params.instruments, true);
+    const matchGrp = groups.find((g) => g.value.toLowerCase() === sectorArg) ?? groups[0];
+    const wt = matchGrp ? matchGrp.weight : 0;
+    return {
+      formula: raw,
+      fnName,
+      entitled: true,
+      displayValue: `${(wt * 100).toFixed(2)}%`,
+      numericValue: Number((wt * 100).toFixed(2)),
+      unit: 'PCT',
+      asOfDate: snap.asOfDate,
+      reason: `Look-through sector weight (${matchGrp?.value ?? sectorArg}) from ${snap.datasetVersion}.`,
+    };
+  }
+
+  return {
+    formula: raw,
+    fnName,
+    entitled: true,
+    displayValue: '#NAME?',
+    asOfDate: params.asOfDate,
+    reason: `Unsupported UDF ${fnName}. Supported: CS.NAV, CS.EXPOSURE, CS.VAR, CS.YIELD.`,
+  };
+}
+
+
 

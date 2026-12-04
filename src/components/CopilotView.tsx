@@ -253,8 +253,11 @@ export const CopilotView: React.FC<CopilotViewProps> = ({
                 className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded bg-white font-mono"
               >
                 <option value="us-central1">us-central1 (US Institutional)</option>
-                <option value="europe-west3">europe-west3 (Frankfurt EU)</option>
+                <option value="europe-west3">europe-west3 (EU Frankfurt)</option>
+                <option value="europe-west2">europe-west2 (UK London)</option>
+                <option value="asia-south1">asia-south1 (India Mumbai)</option>
                 <option value="asia-southeast1">asia-southeast1 (Singapore APAC)</option>
+                <option value="me-central1">me-central1 (UAE Dubai DIFC)</option>
               </select>
             </div>
           </div>

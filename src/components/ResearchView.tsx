@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { BellPlus, BookmarkPlus, CheckCircle2, FilePlus2, FileText, GitCommitHorizontal, MessageSquarePlus, Radio, Search, Trash2 } from 'lucide-react';
+import { BellPlus, BookmarkPlus, CheckCircle2, FilePlus2, FileText, GitCommitHorizontal, MessageSquarePlus, Radio, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { generateOhlcvHistory } from '../domain/seedData';
 import { resolveSecurityQuery } from '../domain/policyEngine';
 import { EntitledPortfolioItem, WorkspaceData } from '../types/workspace';
@@ -48,6 +48,7 @@ interface ResearchViewProps {
     content: string;
   }) => Promise<void>;
   onDeleteDocument: (documentId: string) => Promise<void>;
+  onEvaluateAlerts?: () => Promise<{ triggeredCount: number }>;
 }
 
 const DEFAULT_PRESETS: ScreenerPreset[] = [
@@ -69,6 +70,7 @@ export const ResearchView: React.FC<ResearchViewProps> = ({
   onCreateAlert,
   onIngestDocument,
   onDeleteDocument,
+  onEvaluateAlerts,
 }) => {
   const [localSubTab, setLocalSubTab] = useState<ResearchSubTab>('security');
   const subTab = activeSubTab ?? localSubTab;
@@ -125,6 +127,7 @@ export const ResearchView: React.FC<ResearchViewProps> = ({
   const [alertCondition, setAlertCondition] = useState<WatchlistAlert['conditionType']>('PRICE_ABOVE');
   const [alertThreshold, setAlertThreshold] = useState('');
   const [alertStatus, setAlertStatus] = useState<string | null>(null);
+  const [evalAlertsBusy, setEvalAlertsBusy] = useState(false);
 
   const searchMatches = useMemo(
     () => resolveSecurityQuery(query, data.instruments),
@@ -1232,8 +1235,36 @@ export const ResearchView: React.FC<ResearchViewProps> = ({
           </div>
 
           <div className="bg-white border border-slate-200 rounded-md">
-            <div className="px-5 py-3.5 border-b border-slate-200">
-              <h2 className="text-sm font-semibold text-slate-900">Configured Watchlist Alerts</h2>
+            <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">Configured Watchlist Alerts</h2>
+                {alertStatus && (
+                  <p role="status" className="text-[11px] text-emerald-700 mt-0.5">
+                    {alertStatus}
+                  </p>
+                )}
+              </div>
+              {onEvaluateAlerts && (
+                <button
+                  type="button"
+                  disabled={evalAlertsBusy}
+                  onClick={async () => {
+                    setEvalAlertsBusy(true);
+                    try {
+                      const out = await onEvaluateAlerts();
+                      setAlertStatus(
+                        `Evaluated ${data.alerts.length} watchlist rule(s): ${out.triggeredCount} triggered against live market quotes and compliance breaches.`
+                      );
+                    } finally {
+                      setEvalAlertsBusy(false);
+                    }
+                  }}
+                  className="px-3 py-1.5 text-xs font-medium text-blue-900 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100 inline-flex items-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  {evalAlertsBusy ? 'Evaluating...' : 'Evaluate Watchlist Rules'}
+                </button>
+              )}
             </div>
             <div className="divide-y divide-slate-100">
               {data.alerts.map((a) => (

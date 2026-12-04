@@ -32,18 +32,23 @@ import {
   TAX_LOTS,
   USER_PERSONAS,
   YIELD_CURVE_UST,
+  generateOhlcvHistory,
 } from './src/domain/seedData';
 import {
   evaluatePortfolioAccess,
   filterPermittedDocuments,
+  resolveSecurityQuery,
   runAiGoldenEvaluationSuite,
 } from './src/domain/policyEngine';
 import {
   applyCorporateActionVersion,
   buildCommitteePackSummary,
   buildExportPayload,
+  computeDataQualityScorecard,
   computeExposure,
   computePortfolioSnapshot,
+  evaluateExcelUdfFormula,
+  evaluateWatchlistAlerts,
   validateHoldingsImportCsv,
 } from './src/domain/portfolioEngine';
 import {
@@ -52,6 +57,7 @@ import {
   computePreTradeTca,
   computeRiskMetrics,
   optimizePortfolioRebalance,
+  runBatchStressScenario,
   runStressScenario,
 } from './src/domain/riskEngine';
 import {
@@ -199,6 +205,7 @@ const state: {
       status: 'PENDING',
       requiredApprovers: ['compliance_officer'],
       payloadSummary: 'Temporary 7-day sector drift waiver pending MSCI constituent rebalance.',
+      slaDueAt: '2026-12-04T13:32:00Z',
     },
   ],
   auditEvents: structuredClone(INITIAL_AUDIT_EVENTS),
@@ -505,6 +512,14 @@ async function startServer() {
       privateCreditDeals: state.privateCreditDeals,
       authSession: state.authSession,
       aiEvalReport: state.aiEvalReport,
+      dqScorecard: computeDataQualityScorecard({
+        portfolios: state.portfolios,
+        instruments: state.instruments,
+        quotes: MARKET_QUOTES,
+        dataExceptions: state.dataExceptions,
+        corporateActions: state.corporateActions,
+        aiEvalReport: state.aiEvalReport,
+      }),
       observability: {
         totalRequests: state.observability.totalRequests,
         errorRequests: state.observability.errorRequests,
@@ -1237,6 +1252,74 @@ async function startServer() {
     res.json({ currentResult, historicalResult, proposedResult });
   });
 
+  // Batch Multi-Portfolio Stress Scenario Runner (PRD FR-403 / NFR-203)
+  app.post('/api/risk/batch-scenario', (req: Request, res: Response) => {
+    const actor = getPersonaFromReq(req);
+    const scenarioId = String(req.body?.scenarioVersionId || '');
+    const customShocks = req.body?.customShocks;
+    const requestedIds: string[] = Array.isArray(req.body?.portfolioIds)
+      ? req.body.portfolioIds.map(String)
+      : state.portfolios.map((p) => p.portfolioId);
+
+    const scenario =
+      STRESS_SCENARIOS.find((s) => s.scenarioVersionId === scenarioId) ?? {
+        scenarioVersionId: 'scv_custom',
+        name: 'Custom Ad-Hoc Shock',
+        description: 'User-parameterized factor stress test',
+        type: 'HYPOTHETICAL' as const,
+        shocks: {
+          equityPct: Number(customShocks?.equityPct ?? -0.1),
+          ratesBps: Number(customShocks?.ratesBps ?? 100),
+          techGrowthPct: Number(customShocks?.techGrowthPct ?? -0.12),
+          creditSpreadBps: customShocks?.creditSpreadBps !== undefined ? Number(customShocks.creditSpreadBps) : undefined,
+          physicalRiskPct: customShocks?.physicalRiskPct !== undefined ? Number(customShocks.physicalRiskPct) : undefined,
+          usdFxPct: Number(customShocks?.usdFxPct ?? 0.02),
+          volatilityPts: customShocks?.volatilityPts !== undefined ? Number(customShocks.volatilityPts) : undefined,
+          inflationBps: customShocks?.inflationBps !== undefined ? Number(customShocks.inflationBps) : undefined,
+          liquidityHaircutPct:
+            customShocks?.liquidityHaircutPct !== undefined ? Number(customShocks.liquidityHaircutPct) : undefined,
+        },
+      };
+
+    const entitledSnapshots = [];
+    const skippedRestrictedIds: string[] = [];
+    for (const pf of state.portfolios) {
+      if (!requestedIds.includes(pf.portfolioId)) continue;
+      const auth = evaluatePortfolioAccess(actor, pf, 'READ');
+      if (auth.decision === 'ALLOW') {
+        entitledSnapshots.push(computePortfolioSnapshot(pf, state.instruments, MARKET_QUOTES, FX_RATES_TO_USD));
+      } else {
+        skippedRestrictedIds.push(pf.portfolioId);
+      }
+    }
+
+    if (entitledSnapshots.length === 0) {
+      res.status(403).json({
+        error: { code: 'ENTITLEMENT_DENIED', message: 'No entitled portfolios found for batch stress scenario.' },
+      });
+      return;
+    }
+
+    const batchResult = runBatchStressScenario(entitledSnapshots, state.instruments, scenario);
+    recordAudit(actor, {
+      eventType: 'MODEL_RUN',
+      objectType: 'BATCH_SCENARIO',
+      objectId: batchResult.batchRunId,
+      action: 'RUN_BATCH_STRESS_TEST',
+      outcome: 'SUCCESS',
+      reason: `Executed batch ${scenario.name} across ${batchResult.portfolioCount} entitled mandates (skipped ${skippedRestrictedIds.length} restricted).`,
+    });
+    recordDomainEvent({
+      topic: 'risk.result.published',
+      schemaId: 'cs.risk.batch.v1',
+      producer: 'quant-risk-engine',
+      lineageVersion: RISK_MODEL_VERSION,
+      summary: `Batch stress ${scenario.scenarioVersionId} completed across ${batchResult.portfolioCount} portfolios (Agg P&L ${batchResult.totalStressPnl.toFixed(0)} USD).`,
+    });
+
+    res.json({ batchResult, skippedRestrictedIds });
+  });
+
   // Constrained Portfolio Rebalance Optimizer (FR-410)
   app.post('/api/risk/optimize', (req: Request, res: Response) => {
     const actor = getPersonaFromReq(req);
@@ -1617,6 +1700,22 @@ async function startServer() {
     res.json({ alert });
   });
 
+  // Evaluate Watchlist Alerts against live Market Quotes & Open Breaches
+  app.post('/api/alerts/evaluate', (req: Request, res: Response) => {
+    const actor = getPersonaFromReq(req);
+    state.alerts = evaluateWatchlistAlerts(state.alerts, MARKET_QUOTES, state.breaches);
+    const triggeredCount = state.alerts.filter((a) => a.triggered).length;
+    recordAudit(actor, {
+      eventType: 'MODEL_RUN',
+      objectType: 'WATCHLIST_ALERT',
+      objectId: 'ALL_ALERTS',
+      action: 'EVALUATE_ALERTS',
+      outcome: 'SUCCESS',
+      reason: `Evaluated ${state.alerts.length} watchlist alert rule(s): ${triggeredCount} triggered.`,
+    });
+    res.json({ alerts: state.alerts, triggeredCount });
+  });
+
   // Data Steward Exception Remediation (Operations / Admin / Risk / CCO)
   app.post('/api/data-exceptions/:exceptionId/remediate', (req: Request, res: Response) => {
     const actor = getPersonaFromReq(req);
@@ -1811,6 +1910,11 @@ async function startServer() {
       return;
     }
 
+    if (item.status !== 'PENDING' && item.status !== 'ESCALATED') {
+      res.status(400).json({ error: { code: 'ALREADY_DECIDED', message: `Approval ${item.approvalId} is already ${item.status}.` } });
+      return;
+    }
+
     item.status = approve ? 'APPROVED' : 'REJECTED';
     item.decisionBy = actor.name;
     item.decisionNote = note || (approve ? 'Approved' : 'Rejected');
@@ -1822,6 +1926,50 @@ async function startServer() {
       action: approve ? 'APPROVE_HITL' : 'REJECT_HITL',
       outcome: 'SUCCESS',
       reason: `${item.status}: ${item.title} (${item.decisionNote})`,
+    });
+
+    res.json({ approval: item });
+  });
+
+  // Approval SLA Timeout Escalation (Tech Spec §6.10 & §15: escalate on timeout; never auto-approve)
+  app.post('/api/approvals/:approvalId/escalate', (req: Request, res: Response) => {
+    const actor = getPersonaFromReq(req);
+    if (actor.roles.includes('read_only_viewer')) {
+      res.status(403).json({
+        error: { code: 'ENTITLEMENT_DENIED', message: 'Read-only viewers cannot escalate approvals.' },
+      });
+      return;
+    }
+    const item = state.approvals.find((a) => a.approvalId === req.params.approvalId);
+    if (!item) {
+      res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Approval item not found.' } });
+      return;
+    }
+    if (item.status !== 'PENDING') {
+      res.status(400).json({
+        error: { code: 'INVALID_STATE', message: `Only PENDING approvals can be escalated (current: ${item.status}).` },
+      });
+      return;
+    }
+    const escalateTo = String(req.body?.escalatedTo || 'Chief Compliance Officer & Investment Committee').trim();
+    item.status = 'ESCALATED';
+    item.escalatedAt = new Date().toISOString();
+    item.escalatedTo = escalateTo;
+
+    recordAudit(actor, {
+      eventType: 'WORKFLOW_TRANSITION',
+      objectType: 'APPROVAL',
+      objectId: item.approvalId,
+      action: 'ESCALATE_APPROVAL_TIMEOUT',
+      outcome: 'SUCCESS',
+      reason: `Approval SLA exceeded — escalated ${item.approvalId} to ${escalateTo} (never auto-approved).`,
+    });
+    recordDomainEvent({
+      topic: 'approval.decision.recorded',
+      schemaId: 'cs.approval.escalation.v1',
+      producer: 'workflow-orchestrator',
+      lineageVersion: POLICY_VERSION,
+      summary: `SLA timeout escalated ${item.approvalId} (${item.portfolioId}) to ${escalateTo}.`,
     });
 
     res.json({ approval: item });
@@ -2583,6 +2731,167 @@ async function startServer() {
         error: { code: 'VALIDATION_ERROR', message: err instanceof Error ? err.message : 'Invalid credit underwriting.' },
       });
     }
+  });
+
+  // =========================================================================
+  // Tech Spec §6 Domain Service REST API & Live Excel Add-In UDF Endpoints
+  // =========================================================================
+  app.get('/api/instruments', (req: Request, res: Response) => {
+    const q = String(req.query.q || '');
+    const items = resolveSecurityQuery(q, state.instruments);
+    res.json({ count: items.length, instruments: items });
+  });
+
+  app.get('/api/market-data/quotes', (req: Request, res: Response) => {
+    const symbolsParam = String(req.query.symbols || '').trim();
+    const requested = symbolsParam
+      ? symbolsParam.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean)
+      : Object.keys(MARKET_QUOTES);
+    const quotes = requested
+      .map((sym) => MARKET_QUOTES[sym])
+      .filter(Boolean)
+      .map((q) => ({
+        ...q,
+        redistributionPermitted: q.licenseBasis !== 'INTERNAL_DISPLAY_ONLY',
+      }));
+    res.json({ asOfDate: AS_OF_DATE, count: quotes.length, quotes });
+  });
+
+  app.get('/api/market-data/ohlcv/:symbol', (req: Request, res: Response) => {
+    const sym = String(req.params.symbol || '').toUpperCase();
+    const q = MARKET_QUOTES[sym];
+    if (!q) {
+      res.status(404).json({ error: { code: 'NOT_FOUND', message: `Symbol ${sym} not found.` } });
+      return;
+    }
+    const days = Math.min(180, Math.max(5, Number(req.query.days || 90)));
+    const bars = generateOhlcvHistory(sym, q.price, days);
+    res.json({ symbol: sym, currency: q.currency, days, bars });
+  });
+
+  app.get('/api/performance/:portfolioId', (req: Request, res: Response) => {
+    const actor = getPersonaFromReq(req);
+    const portfolio = state.portfolios.find((p) => p.portfolioId === req.params.portfolioId);
+    if (!portfolio) {
+      res.status(404).json({ error: { code: 'PORTFOLIO_NOT_FOUND', message: 'Portfolio not found.' } });
+      return;
+    }
+    const auth = evaluatePortfolioAccess(actor, portfolio, 'READ');
+    if (auth.decision === 'DENY') {
+      res.status(403).json({ error: { code: 'ENTITLEMENT_DENIED', message: auth.reason } });
+      return;
+    }
+    const snap = computePortfolioSnapshot(portfolio, state.instruments, MARKET_QUOTES, FX_RATES_TO_USD);
+    res.json({
+      portfolioId: portfolio.portfolioId,
+      benchmarkId: portfolio.benchmarkId,
+      asOfDate: snap.asOfDate,
+      datasetVersion: snap.datasetVersion,
+      navBase: snap.totalMarketValue,
+      returns: {
+        daily: { portfolio: portfolio.dailyReturn, benchmark: portfolio.benchmarkDailyReturn },
+        mtd: { portfolio: portfolio.mtdReturn, benchmark: portfolio.benchmarkMtdReturn },
+        qtd: { portfolio: portfolio.qtdReturn, benchmark: portfolio.benchmarkQtdReturn },
+        ytd: { portfolio: portfolio.ytdReturn, benchmark: portfolio.benchmarkYtdReturn },
+        itd: { portfolio: portfolio.itdReturn, benchmark: portfolio.benchmarkItdReturn },
+      },
+    });
+  });
+
+  app.get('/api/attribution/:portfolioId', (req: Request, res: Response) => {
+    const actor = getPersonaFromReq(req);
+    const portfolio = state.portfolios.find((p) => p.portfolioId === req.params.portfolioId);
+    if (!portfolio) {
+      res.status(404).json({ error: { code: 'PORTFOLIO_NOT_FOUND', message: 'Portfolio not found.' } });
+      return;
+    }
+    const auth = evaluatePortfolioAccess(actor, portfolio, 'READ');
+    if (auth.decision === 'DENY') {
+      res.status(403).json({ error: { code: 'ENTITLEMENT_DENIED', message: auth.reason } });
+      return;
+    }
+    const levelParam = String(req.query.level || 'sector');
+    const level = (['sector', 'country', 'currency', 'factor'].includes(levelParam)
+      ? levelParam
+      : 'sector') as 'sector' | 'country' | 'currency' | 'factor';
+    const snap = computePortfolioSnapshot(portfolio, state.instruments, MARKET_QUOTES, FX_RATES_TO_USD);
+    const attribution = computeAttribution(snap, portfolio, level);
+    res.json({ attribution });
+  });
+
+  app.get('/api/risk/results/:portfolioId', (req: Request, res: Response) => {
+    const actor = getPersonaFromReq(req);
+    const portfolio = state.portfolios.find((p) => p.portfolioId === req.params.portfolioId);
+    if (!portfolio) {
+      res.status(404).json({ error: { code: 'PORTFOLIO_NOT_FOUND', message: 'Portfolio not found.' } });
+      return;
+    }
+    const auth = evaluatePortfolioAccess(actor, portfolio, 'READ');
+    if (auth.decision === 'DENY') {
+      res.status(403).json({ error: { code: 'ENTITLEMENT_DENIED', message: auth.reason } });
+      return;
+    }
+    const snap = computePortfolioSnapshot(portfolio, state.instruments, MARKET_QUOTES, FX_RATES_TO_USD);
+    const risk = computeRiskMetrics(snap, state.instruments);
+    res.json({ risk });
+  });
+
+  app.get('/api/documents/search', (req: Request, res: Response) => {
+    const actor = getPersonaFromReq(req);
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const aiOnly = String(req.query.aiOnly || 'false') === 'true';
+    const permitted = filterPermittedDocuments(actor, state.documents, aiOnly).filter((d) => {
+      if (!q) return true;
+      return (
+        d.title.toLowerCase().includes(q) ||
+        (d.symbol && d.symbol.toLowerCase().includes(q)) ||
+        d.chunks.some((c) => c.text.toLowerCase().includes(q))
+      );
+    });
+    res.json({ clearance: actor.attributes.clearance, count: permitted.length, documents: permitted });
+  });
+
+  app.get('/api/audit/events', (req: Request, res: Response) => {
+    const eventType = String(req.query.eventType || '');
+    const actorId = String(req.query.actorId || '');
+    const objectId = String(req.query.objectId || '');
+    const limit = Math.min(200, Math.max(1, Number(req.query.limit || 50)));
+    const events = state.auditEvents
+      .filter((e) => (!eventType || e.eventType === eventType) && (!actorId || e.actorId === actorId) && (!objectId || e.objectId === objectId))
+      .slice(0, limit);
+    res.json({ total: state.auditEvents.length, count: events.length, events });
+  });
+
+  app.post('/api/excel/udf', (req: Request, res: Response) => {
+    const actor = getPersonaFromReq(req);
+    const formula = String(req.body?.formula || '').trim();
+    if (!formula) {
+      res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Excel UDF formula string is required.' } });
+      return;
+    }
+    const result = evaluateExcelUdfFormula({
+      formula,
+      actor,
+      portfolios: state.portfolios,
+      instruments: state.instruments,
+      quotes: MARKET_QUOTES,
+      fxRates: FX_RATES_TO_USD,
+      yieldCurve: YIELD_CURVE_UST,
+      asOfDate: AS_OF_DATE,
+      evaluateAccess: (persona, pf, action) => evaluatePortfolioAccess(persona, pf, action),
+      computeRisk: computeRiskMetrics,
+    });
+    if (!result.entitled) {
+      recordAudit(actor, {
+        eventType: 'ACCESS_DENIED',
+        objectType: 'EXCEL_UDF',
+        objectId: result.fnName,
+        action: 'EVALUATE_UDF',
+        outcome: 'DENIED',
+        reason: result.reason,
+      });
+    }
+    res.json({ result });
   });
 
   // Permission-Aware AI Copilot powered by Gemini (@google/genai)

@@ -4,6 +4,17 @@ import { AuthSessionInfo } from '../domain/types';
 import { EntitledPortfolioItem, WorkspaceData } from '../types/workspace';
 import { formatCurrency, formatDateTime, formatPct } from '../utils/formatters';
 
+interface ExcelUdfEvalResult {
+  formula: string;
+  fnName: string;
+  entitled: boolean;
+  displayValue: string;
+  numericValue?: number;
+  unit?: string;
+  asOfDate: string;
+  reason: string;
+}
+
 interface GovernanceViewProps {
   data: WorkspaceData;
   onRemediateException: (exceptionId: string, note: string) => Promise<void>;
@@ -19,6 +30,7 @@ interface GovernanceViewProps {
   onRunAiEval: () => Promise<void>;
   onVerifyMfa: () => Promise<void>;
   onExportTenantExit: () => Promise<{ filename: string; content: string; bundleSummary: { exportId: string; strippedVendorFeeds: number } }>;
+  onEvaluateExcelUdf?: (formula: string) => Promise<ExcelUdfEvalResult>;
 }
 
 type GovSubTab = 'exceptions' | 'pipeline' | 'operations' | 'entitlements' | 'analytics_api' | 'audit';
@@ -33,6 +45,7 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
   onRunAiEval,
   onVerifyMfa,
   onExportTenantExit,
+  onEvaluateExcelUdf,
 }) => {
   const [subTab, setSubTab] = useState<GovSubTab>('exceptions');
   const [notes, setNotes] = useState<Record<string, string>>({});
@@ -43,6 +56,9 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
   const [grantDurationHours, setGrantDurationHours] = useState<number>(24);
   const [evalBusy, setEvalBusy] = useState(false);
   const [exitBusy, setExitBusy] = useState(false);
+  const [udfFormula, setUdfFormula] = useState('=CS.NAV("PF_456")');
+  const [udfEvalResult, setUdfEvalResult] = useState<ExcelUdfEvalResult | null>(null);
+  const [udfBusy, setUdfBusy] = useState(false);
 
   const handleRemediate = async (exceptionId: string) => {
     const note = notes[exceptionId]?.trim();
@@ -188,9 +204,52 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
         </div>
       )}
 
-      {/* DATA QUALITY EXCEPTIONS */}
+      {/* DATA QUALITY EXCEPTIONS & SCORECARD */}
       {subTab === 'exceptions' && (
-        <div className="space-y-3">
+        <div className="space-y-4">
+          {/* PRD §8.2 Data-Quality & AI Thresholds Scorecard */}
+          <div className="bg-white border border-slate-200 rounded-md p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Data-Quality & AI Grounding SLA Scorecard (PRD §8.2)
+                </h2>
+                <p className="text-[11px] text-slate-500">
+                  Live release and operational gates across completeness, freshness, lineage reproducibility, and AI citation compliance.
+                </p>
+              </div>
+              <span className="text-xs font-mono font-semibold text-blue-900">
+                {data.dqScorecard.overallPassCount}/{data.dqScorecard.totalMetrics} Thresholds Met
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {data.dqScorecard.metrics.map((m) => (
+                <div
+                  key={m.metricId}
+                  className="border border-slate-200 rounded p-3 bg-slate-50/70 space-y-1.5"
+                >
+                  <div className="flex items-start justify-between gap-2 text-[11px]">
+                    <span className="font-medium text-slate-700 leading-snug">{m.label}</span>
+                    <span
+                      className={`font-mono font-semibold shrink-0 ${
+                        m.passed ? 'text-emerald-700' : 'text-amber-700'
+                      }`}
+                    >
+                      {m.passed ? 'PASS' : 'MONITOR'}
+                    </span>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-2 font-mono tabular-nums whitespace-nowrap">
+                    <span className="text-base font-semibold text-slate-900">{m.observedDisplay}</span>
+                    <span className="text-[11px] text-slate-500">Target {m.targetDisplay}</span>
+                  </div>
+                  <div className="text-[11px] text-slate-500 leading-snug">
+                    {m.detail}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
           {data.dataExceptions.map((ex) => (
             <div key={ex.exceptionId} className="bg-white border border-slate-200 rounded-md p-5 space-y-3">
               <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1007,22 +1066,98 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
                     </div>
                   ))}
                 </div>
+
+                {onEvaluateExcelUdf && (
+                  <div className="p-4 bg-slate-50 border-t border-slate-200 space-y-2.5 text-xs">
+                    <div className="text-[11px] font-semibold text-slate-700">
+                      Live Server-Evaluated Excel UDF Console (ABAC Enforced)
+                    </div>
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        if (!udfFormula.trim() || udfBusy) return;
+                        setUdfBusy(true);
+                        try {
+                          const out = await onEvaluateExcelUdf(udfFormula);
+                          setUdfEvalResult(out);
+                        } finally {
+                          setUdfBusy(false);
+                        }
+                      }}
+                      className="flex flex-wrap gap-2"
+                    >
+                      <input
+                        type="text"
+                        value={udfFormula}
+                        onChange={(e) => setUdfFormula(e.target.value)}
+                        aria-label="Excel UDF Formula Input"
+                        className="flex-1 min-w-52 px-2.5 py-1.5 font-mono text-xs bg-white border border-slate-300 rounded"
+                      />
+                      <button
+                        type="submit"
+                        disabled={udfBusy || !udfFormula.trim()}
+                        className="px-3 py-1.5 text-xs font-semibold text-white bg-blue-800 rounded hover:bg-blue-900 disabled:opacity-50 whitespace-nowrap"
+                      >
+                        {udfBusy ? 'Evaluating...' : 'Evaluate UDF'}
+                      </button>
+                    </form>
+                    <div className="flex flex-wrap gap-1.5 text-[11px] font-mono">
+                      {[
+                        '=CS.NAV("PF_456")',
+                        '=CS.VAR("PF_991")',
+                        '=CS.EXPOSURE("PF_456", "Information Technology")',
+                        '=CS.YIELD("UST_10Y")',
+                      ].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setUdfFormula(preset)}
+                          className="px-2 py-0.5 bg-white border border-slate-200 rounded text-slate-600 hover:bg-slate-100"
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
+                    {udfEvalResult && (
+                      <div
+                        className={`p-2.5 rounded border font-mono text-[11px] space-y-1 ${
+                          udfEvalResult.entitled
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                            : 'bg-red-50 border-red-200 text-red-900'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold">{udfEvalResult.fnName}</span>
+                          <span className="font-semibold">{udfEvalResult.displayValue}</span>
+                        </div>
+                        <div className="font-sans text-[11px]">
+                          {udfEvalResult.reason} ({data.policyVersion} · As of {udfEvalResult.asOfDate})
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="lg:col-span-6 bg-white border border-slate-200 rounded-md p-5 space-y-3 text-xs">
                 <h2 className="text-sm font-semibold text-slate-900">
                   Analytics REST API & Embeddable SDK Widgets
                 </h2>
-                <div className="space-y-2 font-mono text-[11px]">
+                <div className="space-y-1.5 font-mono text-[11px]">
                   {[
                     ['GET  /api/workspace', 'Scoped multi-asset bootstrap (ABAC filtered)'],
-                    ['GET  /api/portfolios/:id', 'Golden NAV, positions & FI duration metrics'],
-                    ['POST /api/risk/scenario', '8-factor multi-asset shock & -90D comparison'],
+                    ['GET  /api/instruments?q=', 'Golden Security Master ticker/ISIN/CUSIP/FIGI'],
+                    ['GET  /api/market-data/quotes', 'Curated quotes with vendor redistribution flags'],
+                    ['GET  /api/attribution/:id', 'Brinson-Fachler sector/country/FX/factor'],
+                    ['GET  /api/risk/results/:id', 'Factor risk, 99% VaR & liquidity buckets'],
+                    ['POST /api/risk/batch-scenario', 'Multi-portfolio entitled stress scenario run'],
                     ['POST /api/risk/optimize', 'QP constrained rebalance & turnover optimizer'],
+                    ['GET  /api/documents/search', 'ABAC & AI license-filtered research search'],
+                    ['POST /api/excel/udf', 'Server-authenticated =CS.* Excel UDF evaluator'],
                     ['POST /api/oms/dispatch', 'Pre-trade TCA, FIX 4.4 & T+1 custodial splits'],
                   ].map(([ep, desc]) => (
                     <div key={ep} className="p-2 bg-slate-50 border border-slate-200 rounded flex items-center justify-between gap-2">
-                      <span className="font-semibold text-blue-800">{ep}</span>
+                      <span className="font-semibold text-blue-800 shrink-0">{ep}</span>
                       <span className="font-sans text-slate-600 text-right">{desc}</span>
                     </div>
                   ))}

@@ -9,6 +9,7 @@ import { SanctionsInsiderEntry } from '../domain/types';
 interface ComplianceViewProps {
   data: WorkspaceData;
   onDecideApproval: (approvalId: string, approve: boolean, note: string) => Promise<void>;
+  onEscalateApproval?: (approvalId: string, escalatedTo?: string) => Promise<void>;
   onPublishRuleVersion: (payload: {
     ruleId: string;
     threshold?: number;
@@ -32,6 +33,7 @@ type EvidencePackView = ReturnType<typeof buildComplianceEvidencePack>;
 export const ComplianceView: React.FC<ComplianceViewProps> = ({
   data,
   onDecideApproval,
+  onEscalateApproval,
   onPublishRuleVersion,
   onManageRestrictedList,
 }) => {
@@ -177,7 +179,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({
               ['breaches', `Breaches (${data.breaches.length})`],
               [
                 'approvals',
-                `HITL Approvals (${data.approvals.filter((a) => a.status === 'PENDING').length} pending)`,
+                `HITL Approvals (${data.approvals.filter((a) => a.status === 'PENDING' || a.status === 'ESCALATED').length} open)`,
               ],
               ['rules', `Mandate Rules (${data.complianceRules.length})`],
               ['sanctions', `Restricted & MNPI List (${data.restrictedWatchlist.length})`],
@@ -290,7 +292,18 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({
                   <div className="text-[11px] text-slate-500 mt-1">
                     Requested by {item.requestedBy} at {formatDateTime(item.requestedAt)} · Required approvers:{' '}
                     <strong className="text-slate-700">{item.requiredApprovers.join(', ')}</strong>
+                    {item.slaDueAt && (
+                      <span className="ml-2 font-mono text-slate-600">
+                        · SLA Due: {formatDateTime(item.slaDueAt)}
+                      </span>
+                    )}
                   </div>
+                  {item.status === 'ESCALATED' && item.escalatedTo && (
+                    <div className="mt-1.5 px-2.5 py-1.5 text-[11px] bg-amber-50 border border-amber-200 rounded text-amber-900">
+                      SLA timeout escalated to <strong>{item.escalatedTo}</strong>
+                      {item.escalatedAt ? ` at ${formatDateTime(item.escalatedAt)}` : ''} — awaiting human decision (auto-approve disabled).
+                    </div>
+                  )}
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   <button
@@ -306,6 +319,8 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({
                         ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
                         : item.status === 'REJECTED'
                         ? 'bg-red-50 border-red-200 text-red-700'
+                        : item.status === 'ESCALATED'
+                        ? 'bg-orange-50 border-orange-300 text-orange-800'
                         : 'bg-amber-50 border-amber-200 text-amber-800'
                     }`}
                   >
@@ -314,7 +329,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({
                 </div>
               </div>
 
-              {item.status === 'PENDING' ? (
+              {item.status === 'PENDING' || item.status === 'ESCALATED' ? (
                 <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
                   <input
                     type="text"
@@ -326,6 +341,32 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({
                     aria-label={`Decision rationale for ${item.approvalId}`}
                     className="flex-1 min-w-56 px-3 py-1.5 text-xs border border-slate-300 rounded"
                   />
+                  {item.status === 'PENDING' && onEscalateApproval && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setFeedback(null);
+                        try {
+                          await onEscalateApproval(
+                            item.approvalId,
+                            'Chief Compliance Officer & Investment Committee'
+                          );
+                          setFeedback({
+                            type: 'ok',
+                            text: `Escalated ${item.approvalId} on SLA timeout to CCO & Investment Committee (never auto-approved).`,
+                          });
+                        } catch (err) {
+                          setFeedback({
+                            type: 'err',
+                            text: err instanceof Error ? err.message : 'Escalation failed.',
+                          });
+                        }
+                      }}
+                      className="px-3 py-1.5 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-300 rounded hover:bg-amber-100 whitespace-nowrap shrink-0"
+                    >
+                      Escalate Timeout
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => handleDecision(item.approvalId, true)}

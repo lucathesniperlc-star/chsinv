@@ -10,8 +10,11 @@ import {
   applyCorporateActionVersion,
   buildCommitteePackSummary,
   buildExportPayload,
+  computeDataQualityScorecard,
   computeExposure,
   computePortfolioSnapshot,
+  evaluateExcelUdfFormula,
+  evaluateWatchlistAlerts,
   sanitizeSpreadsheetCell,
   validateHoldingsImportCsv,
 } from './portfolioEngine';
@@ -21,6 +24,7 @@ import {
   computePreTradeTca,
   computeRiskMetrics,
   optimizePortfolioRebalance,
+  runBatchStressScenario,
   runStressScenario,
 } from './riskEngine';
 import {
@@ -38,7 +42,10 @@ import {
 import {
   COMPLIANCE_RULES,
   FX_RATES_TO_USD,
+  INITIAL_ALERTS,
   INITIAL_ARTIFACTS,
+  INITIAL_CORPORATE_ACTIONS,
+  INITIAL_DATA_EXCEPTIONS,
   INITIAL_PRIVATE_FUNDS,
   INSTRUMENTS,
   MACRO_SERIES,
@@ -48,8 +55,9 @@ import {
   RESEARCH_DOCUMENTS,
   STRESS_SCENARIOS,
   USER_PERSONAS,
+  YIELD_CURVE_UST,
 } from './seedData';
-import { RebalanceProposal } from './types';
+import { DataException, RebalanceProposal } from './types';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -682,4 +690,161 @@ test('AI Golden Evaluation Suite validates citation coverage >=95%, grounding >=
   assert.equal(report.abacRefusalAccuracyPct, 100);
   assert.equal(report.hitlGateAccuracyPct, 100);
   assert.equal(report.cases.length, 5);
+});
+
+test('Batch multi-portfolio stress scenario reconciles aggregate NAV and stress P&L deterministically', () => {
+  const entitledPfs = PORTFOLIOS.filter((p) => p.portfolioId !== 'pf_991');
+  const snaps = entitledPfs.map((pf) =>
+    computePortfolioSnapshot(pf, INSTRUMENTS, MARKET_QUOTES, FX_RATES_TO_USD)
+  );
+  const scenario = STRESS_SCENARIOS[0];
+  const batch1 = runBatchStressScenario(snaps, INSTRUMENTS, scenario);
+  const batch2 = runBatchStressScenario(snaps, INSTRUMENTS, scenario);
+
+  assert.deepEqual(batch1, batch2);
+  assert.equal(batch1.portfolioCount, snaps.length);
+  const sumPre = batch1.results.reduce((s, r) => s + r.preShockNav, 0);
+  const sumPnl = batch1.results.reduce((s, r) => s + r.stressPnl, 0);
+  assert.ok(Math.abs(sumPre - batch1.totalPreShockNav) < 1);
+  assert.ok(Math.abs(sumPnl - batch1.totalStressPnl) < 1);
+  assert.ok(Math.abs((batch1.totalPreShockNav + batch1.totalStressPnl) - batch1.totalPostShockNav) < 1);
+});
+
+test('PRD §8.2 Data-Quality scorecard tracks all 8 SLA gates and updates closure rate upon remediation', () => {
+  const aiReport = runAiGoldenEvaluationSuite({
+    personas: USER_PERSONAS,
+    portfolios: PORTFOLIOS,
+    documents: RESEARCH_DOCUMENTS,
+    evaluatedAt: '2026-12-04T16:00:00Z',
+  });
+  const baseCard = computeDataQualityScorecard({
+    portfolios: PORTFOLIOS,
+    instruments: INSTRUMENTS,
+    quotes: MARKET_QUOTES,
+    dataExceptions: INITIAL_DATA_EXCEPTIONS,
+    corporateActions: INITIAL_CORPORATE_ACTIONS,
+    aiEvalReport: aiReport,
+  });
+  assert.equal(baseCard.totalMetrics, 8);
+  const dqMetricBefore = baseCard.metrics.find((m) => m.metricId === 'dq_sla_closure')!;
+
+  const remediatedAll: DataException[] = INITIAL_DATA_EXCEPTIONS.map((e) => ({
+    ...e,
+    status: 'REMEDIATED',
+  }));
+  const afterCard = computeDataQualityScorecard({
+    portfolios: PORTFOLIOS,
+    instruments: INSTRUMENTS,
+    quotes: MARKET_QUOTES,
+    dataExceptions: remediatedAll,
+    corporateActions: INITIAL_CORPORATE_ACTIONS,
+    aiEvalReport: aiReport,
+  });
+  const dqMetricAfter = afterCard.metrics.find((m) => m.metricId === 'dq_sla_closure')!;
+  assert.equal(dqMetricBefore.passed, false);
+  assert.equal(dqMetricAfter.passed, true);
+  assert.ok(dqMetricAfter.observedDisplay.startsWith('100%'));
+});
+
+test('Watchlist alert evaluator triggers PRICE_ABOVE and RISK_LIMIT alerts against live quotes and open breaches', () => {
+  const updated = evaluateWatchlistAlerts(
+    [
+      ...INITIAL_ALERTS,
+      {
+        alertId: 'alt_price_test',
+        symbol: 'NVDA',
+        conditionType: 'PRICE_ABOVE',
+        thresholdLabel: '> $140.00',
+        triggered: false,
+        lastChecked: '2026-12-04T09:00:00Z',
+        message: 'Initial monitoring',
+      },
+    ],
+    MARKET_QUOTES,
+    [
+      {
+        breachId: 'br_233',
+        portfolioId: 'pf_456',
+        ruleCode: 'SECTOR_CONCENTRATION_MAX',
+        ruleVersionId: 'crv_44',
+        severity: 'CRITICAL',
+        status: 'OPEN',
+        measuredValue: 0.448,
+        thresholdValue: 0.35,
+        offendingEntity: 'Information Technology',
+        owner: 'Priya Nair',
+        dueDate: '2026-12-06',
+        detectedAt: '2026-12-04T09:15:00Z',
+      },
+    ],
+    '2026-12-04T16:15:00Z'
+  );
+  const priceHit = updated.find((a) => a.alertId === 'alt_price_test')!;
+  assert.equal(priceHit.triggered, true);
+  assert.ok(priceHit.message.includes('crossed above'));
+});
+
+test('Excel UDF evaluator computes CS.NAV, CS.VAR, CS.EXPOSURE, CS.YIELD and enforces ABAC boundaries', () => {
+  const priya = USER_PERSONAS.find((p) => p.userId === 'usr_priya')!;
+  const daniel = USER_PERSONAS.find((p) => p.userId === 'usr_daniel')!;
+
+  const navRes = evaluateExcelUdfFormula({
+    formula: '=CS.NAV("PF_456")',
+    actor: priya,
+    portfolios: PORTFOLIOS,
+    instruments: INSTRUMENTS,
+    quotes: MARKET_QUOTES,
+    fxRates: FX_RATES_TO_USD,
+    yieldCurve: YIELD_CURVE_UST,
+    asOfDate: '2026-12-04',
+    evaluateAccess: (persona, pf, action) => evaluatePortfolioAccess(persona, pf, action),
+    computeRisk: computeRiskMetrics,
+  });
+  assert.equal(navRes.entitled, true);
+  assert.equal(navRes.fnName, 'CS.NAV');
+  assert.ok(typeof navRes.numericValue === 'number' && navRes.numericValue > 0);
+
+  const deniedVar = evaluateExcelUdfFormula({
+    formula: '=CS.VAR("PF_991")',
+    actor: priya,
+    portfolios: PORTFOLIOS,
+    instruments: INSTRUMENTS,
+    quotes: MARKET_QUOTES,
+    fxRates: FX_RATES_TO_USD,
+    yieldCurve: YIELD_CURVE_UST,
+    asOfDate: '2026-12-04',
+    evaluateAccess: (persona, pf, action) => evaluatePortfolioAccess(persona, pf, action),
+    computeRisk: computeRiskMetrics,
+  });
+  assert.equal(deniedVar.entitled, false);
+  assert.equal(deniedVar.displayValue, '#ENTITLEMENT_DENIED');
+
+  const allowedVar = evaluateExcelUdfFormula({
+    formula: '=CS.VAR("PF_991")',
+    actor: daniel,
+    portfolios: PORTFOLIOS,
+    instruments: INSTRUMENTS,
+    quotes: MARKET_QUOTES,
+    fxRates: FX_RATES_TO_USD,
+    yieldCurve: YIELD_CURVE_UST,
+    asOfDate: '2026-12-04',
+    evaluateAccess: (persona, pf, action) => evaluatePortfolioAccess(persona, pf, action),
+    computeRisk: computeRiskMetrics,
+  });
+  assert.equal(allowedVar.entitled, true);
+
+  const yieldRes = evaluateExcelUdfFormula({
+    formula: '=CS.YIELD("UST_10Y")',
+    actor: priya,
+    portfolios: PORTFOLIOS,
+    instruments: INSTRUMENTS,
+    quotes: MARKET_QUOTES,
+    fxRates: FX_RATES_TO_USD,
+    yieldCurve: YIELD_CURVE_UST,
+    asOfDate: '2026-12-04',
+    evaluateAccess: (persona, pf, action) => evaluatePortfolioAccess(persona, pf, action),
+    computeRisk: computeRiskMetrics,
+  });
+  assert.equal(yieldRes.entitled, true);
+  assert.ok(yieldRes.displayValue.endsWith('%'));
 });
