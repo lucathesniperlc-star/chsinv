@@ -4,12 +4,21 @@ import { buildComplianceEvidencePack } from '../domain/complianceEngine';
 import { EntitledPortfolioItem, WorkspaceData } from '../types/workspace';
 import { formatDateTime, formatPct, triggerTextDownload } from '../utils/formatters';
 
-import { SanctionsInsiderEntry } from '../domain/types';
+import { ApprovalCategory, SanctionsInsiderEntry } from '../domain/types';
 
 interface ComplianceViewProps {
   data: WorkspaceData;
   onDecideApproval: (approvalId: string, approve: boolean, note: string) => Promise<void>;
   onEscalateApproval?: (approvalId: string, escalatedTo?: string) => Promise<void>;
+  onRequestApproval?: (payload: {
+    category: ApprovalCategory;
+    title: string;
+    portfolioId: string;
+    payloadSummary: string;
+    impact?: 'HIGH' | 'MEDIUM';
+  }) => Promise<void>;
+  onRunComplianceSweep?: () => Promise<{ checkedPortfolios: number; breachFindingsCount: number }>;
+  onResolveBreach?: (breachId: string, rationale: string) => Promise<void>;
   onPublishRuleVersion: (payload: {
     ruleId: string;
     threshold?: number;
@@ -34,6 +43,9 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({
   data,
   onDecideApproval,
   onEscalateApproval,
+  onRequestApproval,
+  onRunComplianceSweep,
+  onResolveBreach,
   onPublishRuleVersion,
   onManageRestrictedList,
 }) => {
@@ -41,6 +53,16 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [inspectedEvidence, setInspectedEvidence] = useState<EvidencePackView | null>(null);
+  const [sweeping, setSweeping] = useState(false);
+  const [resolvingBreachId, setResolvingBreachId] = useState<string | null>(null);
+  const [breachRationale, setBreachRationale] = useState('');
+
+  // New FR-505 Approval request state
+  const [reqCategory, setReqCategory] = useState<ApprovalCategory>('SENSITIVE_EXPORT');
+  const [reqPortfolioId, setReqPortfolioId] = useState('pf_456');
+  const [reqTitle, setReqTitle] = useState('');
+  const [reqSummary, setReqSummary] = useState('');
+  const [reqBusy, setReqBusy] = useState(false);
 
   // Rule versioning inline editor state
   const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
@@ -217,6 +239,38 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({
       {/* BREACHES */}
       {tab === 'breaches' && (
         <div className="bg-white border border-slate-200 rounded-md overflow-x-auto">
+          <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
+            <div className="text-xs text-slate-600">
+              Periodic & post-trade breach register · Open breaches may be waived via HITL exception or resolved post-remediation
+            </div>
+            {onRunComplianceSweep && (
+              <button
+                type="button"
+                disabled={sweeping}
+                onClick={async () => {
+                  setFeedback(null);
+                  setSweeping(true);
+                  try {
+                    const res = await onRunComplianceSweep();
+                    setFeedback({
+                      type: 'ok',
+                      text: `Compliance sweep checked ${res.checkedPortfolios} mandates; detected ${res.breachFindingsCount} new breach(es).`,
+                    });
+                  } catch (err) {
+                    setFeedback({
+                      type: 'err',
+                      text: err instanceof Error ? err.message : 'Compliance sweep failed.',
+                    });
+                  } finally {
+                    setSweeping(false);
+                  }
+                }}
+                className="px-3 py-1.5 text-xs font-semibold text-white bg-blue-800 rounded hover:bg-blue-900 disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                {sweeping ? 'Running Sweep...' : 'Run Mandate Sweep'}
+              </button>
+            )}
+          </div>
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="border-b border-slate-200 text-[11px] font-medium text-slate-500 bg-slate-50">
@@ -228,49 +282,110 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({
                 <th className="py-2.5 px-4 text-right">Threshold</th>
                 <th className="py-2.5 px-4">Owner / Due</th>
                 <th className="py-2.5 px-4">Status</th>
-                <th className="py-2.5 px-4 text-right">Evidence</th>
+                <th className="py-2.5 px-4 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {data.breaches.map((b) => (
-                <tr key={b.breachId} className="hover:bg-slate-50">
-                  <td className="py-3 px-4 font-mono font-semibold text-slate-900">{b.breachId}</td>
-                  <td className="py-3 px-4 font-mono text-slate-700">{b.portfolioId.toUpperCase()}</td>
-                  <td className="py-3 px-4">
-                    <div className="font-medium text-slate-900">{b.ruleCode}</div>
-                    <div className="text-[11px] font-mono text-slate-500">{b.ruleVersionId}</div>
-                  </td>
-                  <td className="py-3 px-4 text-slate-800">{b.offendingEntity}</td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-red-700">
-                    {formatPct(b.measuredValue)}
-                  </td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-600">
-                    {formatPct(b.thresholdValue)}
-                  </td>
-                  <td className="py-3 px-4 text-slate-600">
-                    {b.owner} · Due {b.dueDate}
-                  </td>
-                  <td className="py-3 px-4 whitespace-nowrap">
-                    {b.status === 'OPEN' ? (
-                      <span className="inline-flex items-center gap-1 text-red-700 font-semibold">
-                        <ShieldAlert className="w-3.5 h-3.5" /> OPEN ({b.severity})
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
-                        <CheckCircle2 className="w-3.5 h-3.5" /> {b.status}
-                      </span>
-                    )}
-                  </td>
-                  <td className="py-3 px-4 text-right whitespace-nowrap">
-                    <button
-                      type="button"
-                      onClick={() => handleInspectBreach(b.breachId)}
-                      className="px-2.5 py-1 text-[11px] font-medium text-blue-800 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100 inline-flex items-center gap-1"
-                    >
-                      <FileText className="w-3 h-3" /> Inspect Evidence
-                    </button>
-                  </td>
-                </tr>
+                <React.Fragment key={b.breachId}>
+                  <tr className="hover:bg-slate-50">
+                    <td className="py-3 px-4 font-mono font-semibold text-slate-900">{b.breachId}</td>
+                    <td className="py-3 px-4 font-mono text-slate-700">{b.portfolioId.toUpperCase()}</td>
+                    <td className="py-3 px-4">
+                      <div className="font-medium text-slate-900">{b.ruleCode}</div>
+                      <div className="text-[11px] font-mono text-slate-500">{b.ruleVersionId}</div>
+                    </td>
+                    <td className="py-3 px-4 text-slate-800">{b.offendingEntity}</td>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-red-700">
+                      {formatPct(b.measuredValue)}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-600">
+                      {formatPct(b.thresholdValue)}
+                    </td>
+                    <td className="py-3 px-4 text-slate-600">
+                      {b.owner} · Due {b.dueDate}
+                    </td>
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      {b.status === 'OPEN' ? (
+                        <span className="inline-flex items-center gap-1 text-red-700 font-semibold">
+                          <ShieldAlert className="w-3.5 h-3.5" /> OPEN ({b.severity})
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
+                          <CheckCircle2 className="w-3.5 h-3.5" /> {b.status}
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        {b.status !== 'RESOLVED' && onResolveBreach && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResolvingBreachId(resolvingBreachId === b.breachId ? null : b.breachId);
+                              setBreachRationale('');
+                            }}
+                            className="px-2.5 py-1 text-[11px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded hover:bg-emerald-100 whitespace-nowrap shrink-0"
+                          >
+                            Resolve
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleInspectBreach(b.breachId)}
+                          className="px-2.5 py-1 text-[11px] font-medium text-blue-800 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                        >
+                          <FileText className="w-3 h-3" /> Inspect Evidence
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                  {resolvingBreachId === b.breachId && onResolveBreach && (
+                    <tr className="bg-emerald-50/40">
+                      <td colSpan={9} className="px-4 py-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="text"
+                            value={breachRationale}
+                            onChange={(e) => setBreachRationale(e.target.value)}
+                            placeholder="Mandatory remediation / resolution rationale (audited)..."
+                            aria-label={`Resolution rationale for ${b.breachId}`}
+                            className="flex-1 min-w-64 px-3 py-1.5 text-xs border border-slate-300 rounded bg-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setFeedback(null);
+                              try {
+                                await onResolveBreach(b.breachId, breachRationale);
+                                setResolvingBreachId(null);
+                                setFeedback({
+                                  type: 'ok',
+                                  text: `Breach ${b.breachId} resolved and recorded in immutable audit log.`,
+                                });
+                              } catch (err) {
+                                setFeedback({
+                                  type: 'err',
+                                  text: err instanceof Error ? err.message : 'Unable to resolve breach.',
+                                });
+                              }
+                            }}
+                            className="px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 rounded hover:bg-emerald-800 whitespace-nowrap shrink-0"
+                          >
+                            Confirm Resolution
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setResolvingBreachId(null)}
+                            className="px-2.5 py-1.5 text-xs text-slate-600 bg-white border border-slate-300 rounded hover:bg-slate-50"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </React.Fragment>
               ))}
             </tbody>
           </table>
@@ -280,6 +395,108 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({
       {/* APPROVALS QUEUE */}
       {tab === 'approvals' && (
         <div className="space-y-4">
+          {onRequestApproval && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!reqTitle.trim() || !reqSummary.trim()) return;
+                setFeedback(null);
+                setReqBusy(true);
+                try {
+                  await onRequestApproval({
+                    category: reqCategory,
+                    title: reqTitle.trim(),
+                    portfolioId: reqPortfolioId,
+                    payloadSummary: reqSummary.trim(),
+                  });
+                  setReqTitle('');
+                  setReqSummary('');
+                  setFeedback({
+                    type: 'ok',
+                    text: `Submitted ${reqCategory} approval request to HITL governance queue.`,
+                  });
+                } catch (err) {
+                  setFeedback({
+                    type: 'err',
+                    text: err instanceof Error ? err.message : 'Unable to submit approval request.',
+                  });
+                } finally {
+                  setReqBusy(false);
+                }
+              }}
+              className="bg-white border border-slate-200 rounded-md p-4 space-y-3"
+            >
+              <div className="text-xs font-semibold text-slate-900">
+                Submit Governance Approval Request (FR-505 5-Category HITL Gate)
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+                <div>
+                  <label htmlFor="req-cat" className="block text-[11px] font-medium text-slate-500 mb-1">
+                    Category
+                  </label>
+                  <select
+                    id="req-cat"
+                    value={reqCategory}
+                    onChange={(e) => setReqCategory(e.target.value as ApprovalCategory)}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                  >
+                    <option value="COMPLIANCE_EXCEPTION">COMPLIANCE_EXCEPTION</option>
+                    <option value="DATA_OVERRIDE">DATA_OVERRIDE</option>
+                    <option value="MODEL_CHANGE">MODEL_CHANGE</option>
+                    <option value="SENSITIVE_EXPORT">SENSITIVE_EXPORT</option>
+                    <option value="AI_TRADE_INTENT">AI_TRADE_INTENT</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="req-pf" className="block text-[11px] font-medium text-slate-500 mb-1">
+                    Mandate Scope
+                  </label>
+                  <select
+                    id="req-pf"
+                    value={reqPortfolioId}
+                    onChange={(e) => setReqPortfolioId(e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white font-mono"
+                  >
+                    {entitledCatalog.map((p) => (
+                      <option key={p.portfolio.portfolioId} value={p.portfolio.portfolioId}>
+                        {p.portfolio.portfolioId.toUpperCase()} · {p.portfolio.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="md:col-span-2">
+                  <label htmlFor="req-title" className="block text-[11px] font-medium text-slate-500 mb-1">
+                    Request Title
+                  </label>
+                  <input
+                    id="req-title"
+                    type="text"
+                    value={reqTitle}
+                    onChange={(e) => setReqTitle(e.target.value)}
+                    placeholder="e.g., Client-reportable Restricted Committee Pack export waiver"
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
+                  />
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={reqSummary}
+                  onChange={(e) => setReqSummary(e.target.value)}
+                  placeholder="Business justification & control evidence summary..."
+                  aria-label="Approval request justification"
+                  className="flex-1 min-w-64 px-3 py-1.5 text-xs border border-slate-300 rounded"
+                />
+                <button
+                  type="submit"
+                  disabled={reqBusy || !reqTitle.trim() || !reqSummary.trim()}
+                  className="px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-800 rounded hover:bg-blue-900 disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  {reqBusy ? 'Submitting...' : 'Submit for Approval'}
+                </button>
+              </div>
+            </form>
+          )}
           {data.approvals.map((item) => (
             <div key={item.approvalId} className="bg-white border border-slate-200 rounded-md p-5 space-y-3">
               <div className="flex flex-wrap items-start justify-between gap-3">

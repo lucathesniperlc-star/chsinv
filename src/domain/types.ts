@@ -29,6 +29,7 @@ export interface UserPersona {
     canApproveExceptions: boolean;
     canApproveTradeIntent: boolean;
     canExport: boolean;
+    delegatedAdmin?: boolean;
     elevatedAccessGrants?: {
       portfolioId: string;
       expiresAt: string;
@@ -652,6 +653,12 @@ export interface CopilotToolCallTrace {
   status: 'EXECUTED' | 'BLOCKED';
 }
 
+export type CopilotWorkspaceMode =
+  | 'ASK_CS'
+  | 'PORTFOLIO_ANALYSIS'
+  | 'RESEARCH_SYNTHESIS'
+  | 'REPORT_DRAFTING';
+
 export interface CopilotResponse {
   messageId: string;
   answer: string;
@@ -666,11 +673,22 @@ export interface CopilotResponse {
   toolCalls?: CopilotToolCallTrace[];
   modelTier?: 'STANDARD_SAAS' | 'RESIDENCY_VPC' | 'SELF_HOSTED';
   residencyRegion?: string;
+  mode?: CopilotWorkspaceMode;
+  promptTemplateVersion?: string;
+  latencyMs?: number;
+  retrievedContextIds?: string[];
 }
+
+export type ApprovalCategory =
+  | 'AI_TRADE_INTENT'
+  | 'COMPLIANCE_EXCEPTION'
+  | 'DATA_OVERRIDE'
+  | 'MODEL_CHANGE'
+  | 'SENSITIVE_EXPORT';
 
 export interface ApprovalItem {
   approvalId: string;
-  category: 'AI_TRADE_INTENT' | 'COMPLIANCE_EXCEPTION' | 'DATA_OVERRIDE';
+  category: ApprovalCategory;
   title: string;
   requestedBy: string;
   requestedAt: string;
@@ -679,6 +697,13 @@ export interface ApprovalItem {
   status: 'PENDING' | 'ESCALATED' | 'APPROVED' | 'REJECTED';
   requiredApprovers: Role[];
   payloadSummary: string;
+  metadata?: {
+    exceptionId?: string;
+    modelId?: string;
+    targetStatus?: 'PRODUCTION' | 'SHADOW';
+    targetValue?: string;
+    exportFormat?: string;
+  };
   slaDueAt?: string;
   escalatedAt?: string;
   escalatedTo?: string;
@@ -735,7 +760,7 @@ export interface DataSourceHealth {
   aiRetrievable: boolean;
   slaTarget: string;
   lastSync: string;
-  status: 'HEALTHY' | 'DEGRADED';
+  status: 'HEALTHY' | 'DEGRADED' | 'OUTAGE';
   recordsIngested: number;
 }
 
@@ -1061,4 +1086,21 @@ export interface DataQualityScorecard {
   metrics: DataQualityThresholdMetric[];
 }
 
+export interface AccessReviewRecord {
+  reviewId: string;
+  reviewedAt: string;
+  reviewedBy: string;
+  reviewerRole: Role;
+  scope: string;
+  personasReviewed: number;
+  elevatedGrantsActive: number;
+  attestationNote: string;
+}
 
+export interface LotReconciliationRow {
+  symbol: string;
+  positionQuantity: number;
+  openLotQuantity: number;
+  varianceQuantity: number;
+  status: 'RECONCILED' | 'VARIANCE' | 'NO_LOTS';
+}

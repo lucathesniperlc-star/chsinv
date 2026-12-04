@@ -1,4 +1,5 @@
 import {
+  AccessReviewRecord,
   AiEvaluationReport,
   ApprovalItem,
   AttributionResult,
@@ -95,6 +96,23 @@ export interface WorkspaceData {
   observability: ObservabilitySnapshot;
   aiEvalReport: AiEvaluationReport;
   dqScorecard: DataQualityScorecard;
+  accessReviews: AccessReviewRecord[];
+  marketDataOutage: {
+    degraded: boolean;
+    outageSources: string[];
+    bannerMessage?: string;
+    lastKnownGoodAt: string;
+  };
+  persistenceMeta: {
+    durable: boolean;
+    storagePath: string;
+    lastSavedAt: string;
+  };
+  rateLimits: {
+    interactiveRpm: number;
+    copilotRpm: number;
+    exportPerHour: number;
+  };
 }
 
 export type WorkspaceTab =

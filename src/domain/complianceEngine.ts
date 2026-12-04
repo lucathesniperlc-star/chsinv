@@ -1,5 +1,8 @@
 import { computeExposure } from './portfolioEngine';
 import {
+  ApprovalCategory,
+  ApprovalItem,
+  BreachEvent,
   ComplianceCheckResult,
   ComplianceRule,
   Portfolio,
@@ -279,4 +282,136 @@ export function buildComplianceEvidencePack(params: {
     recordedAt: params.timestamp,
   };
 }
+
+export function runComplianceSweep(params: {
+  portfolios: Portfolio[];
+  snapshotsById: Record<string, PortfolioSnapshot>;
+  rules: ComplianceRule[];
+  existingBreaches: BreachEvent[];
+  nowIso?: string;
+}): {
+  newBreaches: BreachEvent[];
+  allBreaches: BreachEvent[];
+  checkedPortfolios: number;
+  breachFindingsCount: number;
+} {
+  const nowIso = params.nowIso ?? new Date().toISOString();
+  const dueDt = new Date(Date.parse(nowIso) + 48 * 3600 * 1000).toISOString().slice(0, 10);
+  const newBreaches: BreachEvent[] = [];
+
+  for (const portfolio of params.portfolios) {
+    const snap = params.snapshotsById[portfolio.portfolioId];
+    if (!snap) continue;
+    const checks = evaluateCompliance(snap, portfolio, params.rules, []);
+    for (const check of checks) {
+      if (check.status === 'PASS') continue;
+      const alreadyTracked = [...params.existingBreaches, ...newBreaches].some(
+        (b) =>
+          b.portfolioId === portfolio.portfolioId &&
+          b.ruleCode === check.ruleCode &&
+          b.offendingEntity === check.offendingEntity &&
+          (b.status === 'OPEN' || b.status === 'EXCEPTION_APPROVED')
+      );
+      if (alreadyTracked) continue;
+
+      const owner =
+        portfolio.region === 'APAC'
+          ? 'Arjun Mehta'
+          : portfolio.classification === 'RESTRICTED'
+          ? 'Daniel Brooks'
+          : 'Priya Nair';
+
+      newBreaches.push({
+        breachId: `br_${Date.now().toString().slice(-4)}_${newBreaches.length + 1}`,
+        portfolioId: portfolio.portfolioId,
+        ruleCode: check.ruleCode,
+        ruleVersionId: check.ruleVersionId,
+        severity: check.status === 'BLOCK' ? 'CRITICAL' : 'HIGH',
+        status: 'OPEN',
+        measuredValue: check.measuredValue,
+        thresholdValue: check.thresholdValue,
+        offendingEntity: check.offendingEntity,
+        owner,
+        dueDate: dueDt,
+        detectedAt: nowIso,
+      });
+    }
+  }
+
+  return {
+    newBreaches,
+    allBreaches: [...newBreaches, ...params.existingBreaches],
+    checkedPortfolios: params.portfolios.length,
+    breachFindingsCount: newBreaches.length,
+  };
+}
+
+export function resolveBreachEvent(
+  breach: BreachEvent,
+  rationale: string,
+  approverName: string,
+  approverRole: Role
+): BreachEvent {
+  if (
+    approverRole !== 'compliance_officer' &&
+    approverRole !== 'administrator' &&
+    approverRole !== 'portfolio_manager'
+  ) {
+    throw new Error('Only Compliance Officer, Portfolio Manager, or Administrator can resolve breaches.');
+  }
+  if (!rationale.trim()) {
+    throw new Error('Remediation rationale is mandatory to resolve a compliance breach.');
+  }
+  if (breach.status === 'RESOLVED') {
+    throw new Error(`Breach ${breach.breachId} is already RESOLVED.`);
+  }
+  return {
+    ...breach,
+    status: 'RESOLVED',
+    rationale: rationale.trim(),
+    approver: `${approverName} (${approverRole})`,
+  };
+}
+
+export function createApprovalRequest(params: {
+  approvalId: string;
+  category: ApprovalCategory;
+  title: string;
+  requestedBy: string;
+  portfolioId: string;
+  payloadSummary: string;
+  impact?: 'HIGH' | 'MEDIUM';
+  metadata?: ApprovalItem['metadata'];
+  nowIso?: string;
+}): ApprovalItem {
+  const nowIso = params.nowIso ?? new Date().toISOString();
+  const dueIso = new Date(Date.parse(nowIso) + 24 * 3600 * 1000).toISOString();
+
+  const requiredApprovers: Role[] =
+    params.category === 'AI_TRADE_INTENT'
+      ? ['portfolio_manager', 'administrator']
+      : params.category === 'COMPLIANCE_EXCEPTION'
+      ? ['compliance_officer', 'administrator']
+      : params.category === 'DATA_OVERRIDE'
+      ? ['operations_user', 'compliance_officer', 'administrator']
+      : params.category === 'MODEL_CHANGE'
+      ? ['risk_analyst', 'compliance_officer', 'administrator']
+      : ['compliance_officer', 'administrator'];
+
+  return {
+    approvalId: params.approvalId,
+    category: params.category,
+    title: params.title.trim(),
+    requestedBy: params.requestedBy,
+    requestedAt: nowIso,
+    portfolioId: params.portfolioId,
+    impact: params.impact ?? (params.category === 'MODEL_CHANGE' || params.category === 'SENSITIVE_EXPORT' ? 'HIGH' : 'MEDIUM'),
+    status: 'PENDING',
+    requiredApprovers,
+    payloadSummary: params.payloadSummary.trim(),
+    metadata: params.metadata,
+    slaDueAt: dueIso,
+  };
+}
+
 

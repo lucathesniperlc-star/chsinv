@@ -9,6 +9,7 @@ import {
   EnrichedPosition,
   ExposureGroup,
   Instrument,
+  LotReconciliationRow,
   MarketQuote,
   Portfolio,
   PortfolioSnapshot,
@@ -16,6 +17,7 @@ import {
   ResearchArtifact,
   RiskResult,
   ScenarioRunResult,
+  TaxLot,
   UserPersona,
   WatchlistAlert,
   WhatIfTrade,
@@ -1048,5 +1050,32 @@ export function evaluateExcelUdfFormula(params: {
   };
 }
 
+export function computeLotReconciliation(
+  snapshot: PortfolioSnapshot,
+  taxLots: TaxLot[]
+): LotReconciliationRow[] {
+  const lotsBySymbol = new Map<string, number>();
+  for (const lot of taxLots) {
+    if (lot.portfolioId !== snapshot.portfolioId) continue;
+    lotsBySymbol.set(lot.symbol, (lotsBySymbol.get(lot.symbol) ?? 0) + lot.quantity);
+  }
 
+  return snapshot.positions.map((pos) => {
+    const openLotQuantity = lotsBySymbol.get(pos.symbol) ?? 0;
+    const varianceQuantity = pos.quantity - openLotQuantity;
+    const status: LotReconciliationRow['status'] =
+      openLotQuantity === 0
+        ? 'NO_LOTS'
+        : Math.abs(varianceQuantity) < 0.001
+        ? 'RECONCILED'
+        : 'VARIANCE';
+    return {
+      symbol: pos.symbol,
+      positionQuantity: pos.quantity,
+      openLotQuantity,
+      varianceQuantity,
+      status,
+    };
+  });
+}
 

@@ -12,7 +12,7 @@ import {
   ShieldCheck,
   ThumbsUp,
 } from 'lucide-react';
-import { CopilotResponse } from '../domain/types';
+import { CopilotResponse, CopilotWorkspaceMode } from '../domain/types';
 import { WorkspaceData, WorkspaceTab } from '../types/workspace';
 
 interface CopilotViewProps {
@@ -23,6 +23,7 @@ interface CopilotViewProps {
     portfolioId?: string;
     modelTier?: CopilotResponse['modelTier'];
     residencyRegion?: string;
+    mode?: CopilotWorkspaceMode;
   }) => Promise<CopilotResponse>;
   onSubmitFeedback: (
     messageId: string,
@@ -42,17 +43,40 @@ interface ChatTurn {
   id: string;
   question: string;
   scopeLabel: string;
+  mode: CopilotWorkspaceMode;
   response?: CopilotResponse;
   error?: string;
 }
 
-const SUGGESTED_PROMPTS = [
-  'Explain the main drivers of active risk and sector concentration in Global Growth Equity (PF-456) versus its benchmark.',
-  'Summarize Apple (AAPL) Q4 2026 earnings margin commentary and its current impact in my portfolios.',
-  'Propose a trade intent to trim 8,000 shares of NVDA in PF-456 to ease the IT sector breach.',
-  'What is the current portfolio exposure and mandate restriction status for PF-991?',
-  'Draft an executive summary for the Investment Committee Pack on PF-456 highlighting active tech exposure and VaR.',
+const WORKSPACE_MODES: { id: CopilotWorkspaceMode; label: string }[] = [
+  { id: 'ASK_CS', label: 'Ask C&S' },
+  { id: 'PORTFOLIO_ANALYSIS', label: 'Portfolio Analysis' },
+  { id: 'RESEARCH_SYNTHESIS', label: 'Research Synthesis' },
+  { id: 'REPORT_DRAFTING', label: 'Report Drafting' },
 ];
+
+const SUGGESTED_PROMPTS_BY_MODE: Record<CopilotWorkspaceMode, string[]> = {
+  ASK_CS: [
+    'Explain the main drivers of active risk and sector concentration in Global Growth Equity (PF-456) versus its benchmark.',
+    'Propose a trade intent to trim 8,000 shares of NVDA in PF-456 to ease the IT sector breach.',
+    'What is the current portfolio exposure and mandate restriction status for PF-991?',
+  ],
+  PORTFOLIO_ANALYSIS: [
+    'Decompose tracking error, 99% 20D VaR, and tech growth factor sensitivity in PF-456 vs MSCI World Growth.',
+    'Compare active sector weights and cash buffer headroom across PF-456, PF-712, and PF-809.',
+    'Propose an optimization-aligned sell order in NVDA and buy order in JPM to reduce IT exposure below 35%.',
+  ],
+  RESEARCH_SYNTHESIS: [
+    'Summarize Apple (AAPL) Q4 2026 earnings margin commentary and its current impact in my portfolios.',
+    'Synthesize NVDA hyperscaler demand and CoWoS capacity constraints from internal research memos.',
+    'What evidence is currently licensed vs prohibited from AI retrieval for XOM?',
+  ],
+  REPORT_DRAFTING: [
+    'Draft an executive summary for the Investment Committee Pack on PF-456 highlighting active tech exposure and VaR.',
+    'Draft a Chief Risk Officer briefing note summarizing APAC Tech (PF-712) TSM single-issuer concentration.',
+    'Draft a quarterly compliance commentary summarizing open mandate breaches and resolution progress.',
+  ],
+};
 
 export const CopilotView: React.FC<CopilotViewProps> = ({
   data,
@@ -62,6 +86,7 @@ export const CopilotView: React.FC<CopilotViewProps> = ({
   onSaveAsArtifact,
   onNavigateTab,
 }) => {
+  const [workspaceMode, setWorkspaceMode] = useState<CopilotWorkspaceMode>('ASK_CS');
   const [scopeId, setScopeId] = useState<string>(selectedPortfolioId || '');
   const [modelTier, setModelTier] = useState<NonNullable<CopilotResponse['modelTier']>>('STANDARD_SAAS');
   const [residencyRegion, setResidencyRegion] = useState<string>('us-central1');
@@ -134,7 +159,7 @@ export const CopilotView: React.FC<CopilotViewProps> = ({
 
     const turnId = `turn_${Date.now()}`;
     const scopeLabel = scopeId ? scopeId.toUpperCase() : 'ALL ENTITLED PORTFOLIOS';
-    setTurns((prev) => [...prev, { id: turnId, question: q, scopeLabel }]);
+    setTurns((prev) => [...prev, { id: turnId, question: q, scopeLabel, mode: workspaceMode }]);
     setPrompt('');
     setLoading(true);
     setActionMsg(null);
@@ -145,6 +170,7 @@ export const CopilotView: React.FC<CopilotViewProps> = ({
         portfolioId: scopeId || undefined,
         modelTier,
         residencyRegion,
+        mode: workspaceMode,
       });
       setTurns((prev) =>
         prev.map((t) => (t.id === turnId ? { ...t, response: res } : t))
@@ -274,9 +300,11 @@ export const CopilotView: React.FC<CopilotViewProps> = ({
         </div>
 
         <div className="bg-white border border-slate-200 rounded-md p-5 space-y-2.5">
-          <div className="text-xs font-semibold text-slate-900">Suggested Institutional Queries</div>
+          <div className="text-xs font-semibold text-slate-900">
+            Suggested Queries · {WORKSPACE_MODES.find((m) => m.id === workspaceMode)?.label}
+          </div>
           <div className="space-y-2">
-            {SUGGESTED_PROMPTS.map((sp, i) => (
+            {SUGGESTED_PROMPTS_BY_MODE[workspaceMode].map((sp, i) => (
               <button
                 key={i}
                 type="button"
@@ -292,8 +320,23 @@ export const CopilotView: React.FC<CopilotViewProps> = ({
 
       {/* Right: Conversation Thread */}
       <div className="lg:col-span-8 bg-white border border-slate-200 rounded-md flex flex-col min-h-[540px]">
-        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
-          <span className="text-sm font-semibold text-slate-900">Grounded Analysis Thread</span>
+        <div className="px-5 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-md">
+            {WORKSPACE_MODES.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => setWorkspaceMode(m.id)}
+                className={`px-2.5 py-1 text-xs font-medium rounded whitespace-nowrap ${
+                  workspaceMode === m.id
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
           <span className="text-[11px] font-mono text-slate-500">
             Model: gemini-4-hydrogen · As of {data.asOfDate}
           </span>
@@ -444,6 +487,15 @@ export const CopilotView: React.FC<CopilotViewProps> = ({
                       Limitations: {turn.response.limitations.join(' · ')}
                     </div>
                   )}
+
+                  <div className="text-[11px] font-mono text-slate-500 flex flex-wrap gap-x-3 gap-y-1">
+                    {turn.response.mode && <span>Mode: {turn.response.mode}</span>}
+                    {turn.response.promptTemplateVersion && <span>Template: {turn.response.promptTemplateVersion}</span>}
+                    {turn.response.latencyMs !== undefined && <span>Latency: {turn.response.latencyMs}ms</span>}
+                    {turn.response.retrievedContextIds && (
+                      <span>Context IDs ({turn.response.retrievedContextIds.length}): {turn.response.retrievedContextIds.slice(0, 6).join(', ')}</span>
+                    )}
+                  </div>
 
                   {/* Feedback & Research Artifact Export Controls */}
                   <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">

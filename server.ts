@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express, { Request, Response } from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
@@ -61,8 +62,11 @@ import {
   runStressScenario,
 } from './src/domain/riskEngine';
 import {
+  createApprovalRequest,
   evaluateCompliance,
   publishRuleVersion,
+  resolveBreachEvent,
+  runComplianceSweep,
   transitionRebalanceProposal,
 } from './src/domain/complianceEngine';
 import {
@@ -71,7 +75,9 @@ import {
   filterEntitledPrivateFunds,
 } from './src/domain/privateMarketsEngine';
 import {
+  AccessReviewRecord,
   AiEvaluationReport,
+  ApprovalCategory,
   ApprovalItem,
   AuditEvent,
   AuthSessionInfo,
@@ -80,12 +86,16 @@ import {
   ComplianceRule,
   CopilotResponse,
   CopilotToolCallTrace,
+  CopilotWorkspaceMode,
   CorporateAction,
   DataException,
+  DataSourceHealth,
   DomainEventRecord,
   ExecutionAlgo,
   Instrument,
   LicenseBasis,
+  MarketQuote,
+  ModelRegistryEntry,
   ObservabilitySnapshot,
   OmsDispatchReceipt,
   OptimizationConstraints,
@@ -99,6 +109,7 @@ import {
   Role,
   SanctionsInsiderEntry,
   ScheduledReport,
+  StressScenario,
   UserPersona,
   WatchlistAlert,
   WhatIfTrade,
@@ -106,12 +117,17 @@ import {
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const STATE_FILE_PATH = path.resolve(__dirname, '.data', 'workspace-state.json');
 
-// In-memory operational state for the workspace session
+// Durable operational state persisted atomically across server restarts (FR-106 / Tech Spec §6.10)
 const state: {
   personas: UserPersona[];
   portfolios: Portfolio[];
   instruments: Instrument[];
+  quotes: Record<string, MarketQuote>;
+  scenarios: StressScenario[];
+  dataSources: DataSourceHealth[];
+  modelRegistry: ModelRegistryEntry[];
   complianceRules: ComplianceRule[];
   breaches: BreachEvent[];
   proposals: RebalanceProposal[];
@@ -129,8 +145,10 @@ const state: {
   privateCashflows: PrivateCashflowEvent[];
   privateCreditDeals: PrivateCreditDeal[];
   omsReceipts: OmsDispatchReceipt[];
+  accessReviews: AccessReviewRecord[];
   authSession: AuthSessionInfo;
   aiEvalReport: AiEvaluationReport;
+  lastSavedAt: string;
   observability: {
     startedAt: number;
     totalRequests: number;
@@ -143,6 +161,10 @@ const state: {
   personas: structuredClone(USER_PERSONAS),
   portfolios: structuredClone(PORTFOLIOS),
   instruments: structuredClone(INSTRUMENTS),
+  quotes: structuredClone(MARKET_QUOTES),
+  scenarios: structuredClone(STRESS_SCENARIOS),
+  dataSources: structuredClone(DATA_SOURCES),
+  modelRegistry: structuredClone(MODEL_REGISTRY),
   complianceRules: structuredClone(COMPLIANCE_RULES),
   breaches: structuredClone(INITIAL_BREACHES),
   proposals: [
@@ -262,6 +284,18 @@ const state: {
   privateCashflows: structuredClone(INITIAL_PRIVATE_CASHFLOWS),
   privateCreditDeals: structuredClone(INITIAL_PRIVATE_CREDIT_DEALS),
   omsReceipts: [],
+  accessReviews: [
+    {
+      reviewId: 'acr_q4_boot',
+      reviewedAt: '2026-10-01T14:00:00Z',
+      reviewedBy: 'Elena Rostova',
+      reviewerRole: 'administrator',
+      scope: 'All Institutional Personas & Elevated Portfolio Grants',
+      personasReviewed: USER_PERSONAS.length,
+      elevatedGrantsActive: 0,
+      attestationNote: 'Initial Q4 least-privilege RBAC & ABAC entitlement certification complete.',
+    },
+  ],
   authSession: {
     sessionId: 'sess_init_001',
     protocol: 'OIDC (Okta Enterprise)',
@@ -279,6 +313,7 @@ const state: {
     documents: RESEARCH_DOCUMENTS,
     evaluatedAt: '2026-12-04T06:18:00.000Z',
   }),
+  lastSavedAt: '2026-12-04T06:18:00.000Z',
   observability: {
     startedAt: Date.now(),
     totalRequests: 0,
@@ -300,19 +335,150 @@ const state: {
   copilotFeedback: [],
 };
 
-// Initialize complianceResults on initial proposal
+function persistState() {
+  try {
+    state.lastSavedAt = new Date().toISOString();
+    const dir = path.dirname(STATE_FILE_PATH);
+    fs.mkdirSync(dir, { recursive: true });
+    const tmpPath = `${STATE_FILE_PATH}.tmp`;
+    const snapshot = {
+      personas: state.personas,
+      portfolios: state.portfolios,
+      instruments: state.instruments,
+      quotes: state.quotes,
+      scenarios: state.scenarios,
+      dataSources: state.dataSources,
+      modelRegistry: state.modelRegistry,
+      complianceRules: state.complianceRules,
+      breaches: state.breaches,
+      proposals: state.proposals,
+      dataExceptions: state.dataExceptions,
+      documents: state.documents,
+      artifacts: state.artifacts,
+      alerts: state.alerts,
+      approvals: state.approvals,
+      auditEvents: state.auditEvents,
+      eventStream: state.eventStream,
+      corporateActions: state.corporateActions,
+      scheduledReports: state.scheduledReports,
+      restrictedWatchlist: state.restrictedWatchlist,
+      privateFunds: state.privateFunds,
+      privateCashflows: state.privateCashflows,
+      privateCreditDeals: state.privateCreditDeals,
+      omsReceipts: state.omsReceipts,
+      accessReviews: state.accessReviews,
+      authSession: state.authSession,
+      aiEvalReport: state.aiEvalReport,
+      copilotFeedback: state.copilotFeedback,
+      lastSavedAt: state.lastSavedAt,
+    };
+    fs.writeFileSync(tmpPath, JSON.stringify(snapshot, null, 2), 'utf8');
+    fs.renameSync(tmpPath, STATE_FILE_PATH);
+  } catch (err) {
+    console.warn('Workspace state persistence skipped:', err instanceof Error ? err.message : err);
+  }
+}
+
+function hydratePersistedState() {
+  try {
+    if (!fs.existsSync(STATE_FILE_PATH)) return;
+    const raw = fs.readFileSync(STATE_FILE_PATH, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return;
+    const keys = [
+      'personas',
+      'portfolios',
+      'instruments',
+      'quotes',
+      'scenarios',
+      'dataSources',
+      'modelRegistry',
+      'complianceRules',
+      'breaches',
+      'proposals',
+      'dataExceptions',
+      'documents',
+      'artifacts',
+      'alerts',
+      'approvals',
+      'auditEvents',
+      'eventStream',
+      'corporateActions',
+      'scheduledReports',
+      'restrictedWatchlist',
+      'privateFunds',
+      'privateCashflows',
+      'privateCreditDeals',
+      'omsReceipts',
+      'accessReviews',
+      'authSession',
+      'aiEvalReport',
+      'copilotFeedback',
+      'lastSavedAt',
+    ] as const;
+    for (const k of keys) {
+      if (parsed[k] !== undefined) {
+        (state as Record<string, unknown>)[k] = parsed[k];
+      }
+    }
+  } catch (err) {
+    console.warn('Could not hydrate persisted workspace state, using seed data:', err);
+  }
+}
+
+hydratePersistedState();
+
+// Initialize complianceResults on initial proposal if empty
 (() => {
-  const pf456 = state.portfolios.find((p) => p.portfolioId === 'pf_456')!;
+  const pf456 = state.portfolios.find((p) => p.portfolioId === 'pf_456');
   const prop = state.proposals[0];
-  const snap = computePortfolioSnapshot(
-    pf456,
-    state.instruments,
-    MARKET_QUOTES,
-    FX_RATES_TO_USD,
-    prop.trades
-  );
-  prop.complianceResults = evaluateCompliance(snap, pf456, state.complianceRules, prop.trades);
+  if (pf456 && prop && (!prop.complianceResults || prop.complianceResults.length === 0)) {
+    const snap = computePortfolioSnapshot(
+      pf456,
+      state.instruments,
+      state.quotes,
+      FX_RATES_TO_USD,
+      prop.trades
+    );
+    prop.complianceResults = evaluateCompliance(snap, pf456, state.complianceRules, prop.trades);
+  }
 })();
+
+function computeMarketDataOutageState() {
+  const primaryFeed = state.dataSources.find((s) => s.sourceId === 'src_cs_mkt');
+  const outageSources = state.dataSources
+    .filter((s) => s.status === 'OUTAGE')
+    .map((s) => s.name);
+  const degraded = Boolean(primaryFeed && primaryFeed.status === 'OUTAGE');
+  return {
+    degraded,
+    outageSources,
+    bannerMessage: degraded
+      ? `${outageSources.join(', ')} in OUTAGE — serving cached golden snapshot with STALE badges; live optimizer & OMS dispatch paused per Tech Spec §15.`
+      : undefined,
+    lastKnownGoodAt: primaryFeed?.lastSync ?? '2026-12-04T15:29:59Z',
+  };
+}
+
+function sendApiError(
+  res: Response,
+  status: number,
+  code: string,
+  message: string,
+  details?: { field?: string; issue: string }[]
+) {
+  const correlationId = String(res.getHeader('x-correlation-id') || makeId('corr'));
+  res.status(status).json({
+    error: {
+      code,
+      message,
+      correlation_id: correlationId,
+      policy_version: POLICY_VERSION,
+      details: details ?? [],
+      documentation_url: `https://docs.cs-institutional.internal/errors/${code}`,
+    },
+  });
+}
 
 function makeId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
@@ -417,6 +583,9 @@ async function startServer() {
       if (state.observability.recentLogs.length > 40) {
         state.observability.recentLogs.length = 40;
       }
+      if (['POST', 'DELETE', 'PUT', 'PATCH'].includes(req.method) && res.statusCode < 400) {
+        persistState();
+      }
     });
     next();
   });
@@ -435,7 +604,7 @@ async function startServer() {
         const snapshot = computePortfolioSnapshot(
           pf,
           state.instruments,
-          MARKET_QUOTES,
+          state.quotes,
           FX_RATES_TO_USD,
           [],
           PORTFOLIO_TRANSACTIONS
@@ -482,10 +651,10 @@ async function startServer() {
       personas: state.personas,
       portfolioCatalog,
       instruments: state.instruments,
-      quotes: MARKET_QUOTES,
+      quotes: state.quotes,
       fxRates: FX_RATES_TO_USD,
       yieldCurve: YIELD_CURVE_UST,
-      scenarios: STRESS_SCENARIOS,
+      scenarios: state.scenarios,
       complianceRules: state.complianceRules,
       breaches: state.breaches.filter((b) => entitledPortfolioIds.has(b.portfolioId)),
       proposals: state.proposals.filter((p) => entitledPortfolioIds.has(p.portfolioId)),
@@ -503,8 +672,8 @@ async function startServer() {
       transactions: PORTFOLIO_TRANSACTIONS.filter((t) => entitledPortfolioIds.has(t.portfolioId)),
       taxLots: TAX_LOTS.filter((l) => entitledPortfolioIds.has(l.portfolioId)),
       corporateActions: state.corporateActions,
-      dataSources: DATA_SOURCES,
-      modelRegistry: MODEL_REGISTRY,
+      dataSources: state.dataSources,
+      modelRegistry: state.modelRegistry,
       scheduledReports: state.scheduledReports.filter((r) => entitledPortfolioIds.has(r.portfolioId)),
       restrictedWatchlist: state.restrictedWatchlist,
       privateFunds: entitledPrivateFunds,
@@ -515,11 +684,23 @@ async function startServer() {
       dqScorecard: computeDataQualityScorecard({
         portfolios: state.portfolios,
         instruments: state.instruments,
-        quotes: MARKET_QUOTES,
+        quotes: state.quotes,
         dataExceptions: state.dataExceptions,
         corporateActions: state.corporateActions,
         aiEvalReport: state.aiEvalReport,
       }),
+      accessReviews: state.accessReviews,
+      marketDataOutage: computeMarketDataOutageState(),
+      persistenceMeta: {
+        durable: true,
+        storagePath: '.data/workspace-state.json',
+        lastSavedAt: state.lastSavedAt,
+      },
+      rateLimits: {
+        interactiveRpm: 100,
+        copilotRpm: 20,
+        exportPerHour: 10,
+      },
       observability: {
         totalRequests: state.observability.totalRequests,
         errorRequests: state.observability.errorRequests,
@@ -730,9 +911,9 @@ async function startServer() {
     }
 
     const licensedQuotes = Object.fromEntries(
-      Object.entries(MARKET_QUOTES).filter(([, q]) => q.licenseBasis !== 'INTERNAL_DISPLAY_ONLY')
+      Object.entries(state.quotes).filter(([, q]) => q.licenseBasis !== 'INTERNAL_DISPLAY_ONLY')
     );
-    const strippedVendorFeeds = Object.keys(MARKET_QUOTES).length - Object.keys(licensedQuotes).length;
+    const strippedVendorFeeds = Object.keys(state.quotes).length - Object.keys(licensedQuotes).length;
 
     const bundle = {
       exportId: makeId('ten_exit'),
@@ -809,7 +990,7 @@ async function startServer() {
       return;
     }
 
-    const snapshot = computePortfolioSnapshot(portfolio, state.instruments, MARKET_QUOTES, FX_RATES_TO_USD);
+    const snapshot = computePortfolioSnapshot(portfolio, state.instruments, state.quotes, FX_RATES_TO_USD);
     res.json({ portfolio, snapshot, decision });
   });
 
@@ -950,7 +1131,7 @@ async function startServer() {
     const snap = computePortfolioSnapshot(
       portfolio,
       state.instruments,
-      MARKET_QUOTES,
+      state.quotes,
       FX_RATES_TO_USD,
       trades,
       PORTFOLIO_TRANSACTIONS
@@ -1034,7 +1215,7 @@ async function startServer() {
         const snap = computePortfolioSnapshot(
           portfolio,
           state.instruments,
-          MARKET_QUOTES,
+          state.quotes,
           FX_RATES_TO_USD,
           revisedTrades,
           PORTFOLIO_TRANSACTIONS
@@ -1180,7 +1361,7 @@ async function startServer() {
     }
 
     const scenario =
-      STRESS_SCENARIOS.find((s) => s.scenarioVersionId === scenarioId) ?? {
+      state.scenarios.find((s) => s.scenarioVersionId === scenarioId) ?? {
         scenarioVersionId: 'scv_custom',
         name: 'Custom Ad-Hoc Shock',
         description: 'User-parameterized factor stress test',
@@ -1199,7 +1380,7 @@ async function startServer() {
         },
       };
 
-    const currentSnap = computePortfolioSnapshot(portfolio, state.instruments, MARKET_QUOTES, FX_RATES_TO_USD);
+    const currentSnap = computePortfolioSnapshot(portfolio, state.instruments, state.quotes, FX_RATES_TO_USD);
     const currentResult = runStressScenario(currentSnap, state.instruments, scenario);
 
     // Deterministic Prior Quarter (-90D) historical baseline comparison (scaled 0.94x NAV, lower tech tilt)
@@ -1216,7 +1397,7 @@ async function startServer() {
     const historicalSnap = computePortfolioSnapshot(
       historicalPortfolio,
       state.instruments,
-      MARKET_QUOTES,
+      state.quotes,
       FX_RATES_TO_USD
     );
     const historicalResult = runStressScenario(historicalSnap, state.instruments, scenario);
@@ -1226,7 +1407,7 @@ async function startServer() {
       const propSnap = computePortfolioSnapshot(
         portfolio,
         state.instruments,
-        MARKET_QUOTES,
+        state.quotes,
         FX_RATES_TO_USD,
         whatIfTrades
       );
@@ -1252,6 +1433,62 @@ async function startServer() {
     res.json({ currentResult, historicalResult, proposedResult });
   });
 
+  // Save Custom Immutable Stress Scenario (PRD FR-403)
+  app.post('/api/risk/scenarios', (req: Request, res: Response) => {
+    const actor = getPersonaFromReq(req);
+    if (actor.roles.includes('read_only_viewer')) {
+      recordAudit(actor, {
+        eventType: 'ACCESS_DENIED',
+        objectType: 'SCENARIO',
+        objectId: 'NEW',
+        action: 'SAVE_STRESS_SCENARIO',
+        outcome: 'DENIED',
+        reason: 'Read-Only Viewer cannot create versioned stress scenarios.',
+      });
+      sendApiError(res, 403, 'ENTITLEMENT_DENIED', 'Read-Only Viewer cannot create stress scenarios.');
+      return;
+    }
+
+    const name = String(req.body?.name || '').trim();
+    const description = String(req.body?.description || 'Custom firmwide stress parameter definition.').trim();
+    const shocks = req.body?.shocks ?? {};
+    if (!name) {
+      sendApiError(res, 400, 'VALIDATION_ERROR', 'Scenario name is required.', [
+        { field: 'name', issue: 'MISSING_SCENARIO_NAME' },
+      ]);
+      return;
+    }
+
+    const scenario: StressScenario = {
+      scenarioVersionId: makeId('scv_custom'),
+      name,
+      description,
+      type: 'HYPOTHETICAL',
+      shocks: {
+        equityPct: Number(shocks.equityPct ?? -0.1),
+        ratesBps: Number(shocks.ratesBps ?? 100),
+        techGrowthPct: Number(shocks.techGrowthPct ?? -0.12),
+        usdFxPct: Number(shocks.usdFxPct ?? 0.02),
+        creditSpreadBps: Number(shocks.creditSpreadBps ?? 0),
+        physicalRiskPct: Number(shocks.physicalRiskPct ?? 0),
+        volatilityPts: Number(shocks.volatilityPts ?? 0),
+        inflationBps: Number(shocks.inflationBps ?? 0),
+        liquidityHaircutPct: Number(shocks.liquidityHaircutPct ?? 0),
+      },
+    };
+    state.scenarios.push(scenario);
+
+    recordAudit(actor, {
+      eventType: 'DATA_CHANGE',
+      objectType: 'SCENARIO',
+      objectId: scenario.scenarioVersionId,
+      action: 'SAVE_STRESS_SCENARIO',
+      outcome: 'SUCCESS',
+      reason: `Published custom immutable scenario "${scenario.name}" (${scenario.scenarioVersionId})`,
+    });
+    res.json({ scenario, scenarios: state.scenarios });
+  });
+
   // Batch Multi-Portfolio Stress Scenario Runner (PRD FR-403 / NFR-203)
   app.post('/api/risk/batch-scenario', (req: Request, res: Response) => {
     const actor = getPersonaFromReq(req);
@@ -1262,7 +1499,7 @@ async function startServer() {
       : state.portfolios.map((p) => p.portfolioId);
 
     const scenario =
-      STRESS_SCENARIOS.find((s) => s.scenarioVersionId === scenarioId) ?? {
+      state.scenarios.find((s) => s.scenarioVersionId === scenarioId) ?? {
         scenarioVersionId: 'scv_custom',
         name: 'Custom Ad-Hoc Shock',
         description: 'User-parameterized factor stress test',
@@ -1287,7 +1524,7 @@ async function startServer() {
       if (!requestedIds.includes(pf.portfolioId)) continue;
       const auth = evaluatePortfolioAccess(actor, pf, 'READ');
       if (auth.decision === 'ALLOW') {
-        entitledSnapshots.push(computePortfolioSnapshot(pf, state.instruments, MARKET_QUOTES, FX_RATES_TO_USD));
+        entitledSnapshots.push(computePortfolioSnapshot(pf, state.instruments, state.quotes, FX_RATES_TO_USD));
       } else {
         skippedRestrictedIds.push(pf.portfolioId);
       }
@@ -1344,6 +1581,25 @@ async function startServer() {
       return;
     }
 
+    const outageState = computeMarketDataOutageState();
+    if (outageState.degraded) {
+      recordAudit(actor, {
+        eventType: 'MODEL_RUN',
+        objectType: 'PORTFOLIO_OPTIMIZER',
+        objectId: portfolioId,
+        action: 'RUN_OPTIMIZER',
+        outcome: 'BLOCKED',
+        reason: 'Blocked optimizer run during active primary market-data feed outage (MARKET_DATA_STALE).',
+      });
+      sendApiError(
+        res,
+        409,
+        'MARKET_DATA_STALE',
+        'Primary market-data feed is in OUTAGE. Live constrained optimization is paused per Tech Spec §15 until fresh quotes recover.'
+      );
+      return;
+    }
+
     const rawConstraints = req.body?.constraints ?? {};
     const constraints: OptimizationConstraints = {
       maxTrackingError: Math.min(0.25, Math.max(0.005, Number(rawConstraints.maxTrackingError ?? 0.055))),
@@ -1357,7 +1613,7 @@ async function startServer() {
     const snap = computePortfolioSnapshot(
       portfolio,
       state.instruments,
-      MARKET_QUOTES,
+      state.quotes,
       FX_RATES_TO_USD,
       [],
       PORTFOLIO_TRANSACTIONS
@@ -1367,7 +1623,7 @@ async function startServer() {
       snap,
       portfolio,
       state.instruments,
-      MARKET_QUOTES,
+      state.quotes,
       FX_RATES_TO_USD,
       constraints,
       restrictedSymbols
@@ -1421,7 +1677,7 @@ async function startServer() {
       return;
     }
 
-    const quote = MARKET_QUOTES[symbol];
+    const quote = state.quotes[symbol];
     const artifact: ResearchArtifact = {
       artifactId: makeId('art'),
       title,
@@ -1572,7 +1828,7 @@ async function startServer() {
     art.version += 1;
     art.thesis = nextThesis;
     art.status = 'SUBMITTED_FOR_REVIEW';
-    art.snapshotQuotePrice = MARKET_QUOTES[art.symbol]?.price ?? art.snapshotQuotePrice;
+    art.snapshotQuotePrice = state.quotes[art.symbol]?.price ?? art.snapshotQuotePrice;
 
     recordAudit(actor, {
       eventType: 'DATA_CHANGE',
@@ -1703,7 +1959,7 @@ async function startServer() {
   // Evaluate Watchlist Alerts against live Market Quotes & Open Breaches
   app.post('/api/alerts/evaluate', (req: Request, res: Response) => {
     const actor = getPersonaFromReq(req);
-    state.alerts = evaluateWatchlistAlerts(state.alerts, MARKET_QUOTES, state.breaches);
+    state.alerts = evaluateWatchlistAlerts(state.alerts, state.quotes, state.breaches);
     const triggeredCount = state.alerts.filter((a) => a.triggered).length;
     recordAudit(actor, {
       eventType: 'MODEL_RUN',
@@ -1840,6 +2096,109 @@ async function startServer() {
     res.json({ persona: target });
   });
 
+  // Administrator RBAC Role, Clearance & Delegated Admin Management (PRD FR-103 / Tech Spec §6.1)
+  app.post('/api/admin/roles', (req: Request, res: Response) => {
+    const actor = getPersonaFromReq(req);
+    const isAdmin = actor.roles.includes('administrator') || Boolean(actor.attributes.delegatedAdmin);
+    if (!isAdmin) {
+      recordAudit(actor, {
+        eventType: 'ACCESS_DENIED',
+        objectType: 'RBAC_ROLE',
+        objectId: String(req.body?.targetUserId || ''),
+        action: 'UPDATE_RBAC_ROLE',
+        outcome: 'DENIED',
+        reason: 'Only Platform Administrators or Delegated Admins may modify user roles & clearances.',
+      });
+      sendApiError(res, 403, 'ENTITLEMENT_DENIED', 'Only Administrators may modify RBAC roles and clearances.');
+      return;
+    }
+
+    const targetUserId = String(req.body?.targetUserId || '');
+    const target = state.personas.find((p) => p.userId === targetUserId);
+    if (!target) {
+      sendApiError(res, 404, 'NOT_FOUND', 'Target user not found.');
+      return;
+    }
+
+    const validRoles: Role[] = [
+      'portfolio_manager',
+      'risk_analyst',
+      'research_analyst',
+      'compliance_officer',
+      'operations_user',
+      'read_only_viewer',
+      'administrator',
+    ];
+    if (req.body?.role && validRoles.includes(req.body.role)) {
+      target.roles = [req.body.role as Role];
+      target.attributes.canApproveTradeIntent = req.body.role === 'portfolio_manager' || req.body.role === 'administrator';
+      target.attributes.canApproveExceptions = req.body.role === 'compliance_officer' || req.body.role === 'administrator';
+    }
+    if (req.body?.clearance && ['INTERNAL', 'CONFIDENTIAL', 'RESTRICTED'].includes(req.body.clearance)) {
+      target.attributes.clearance = req.body.clearance as Classification;
+    }
+    if (typeof req.body?.canExport === 'boolean') {
+      target.attributes.canExport = req.body.canExport;
+    }
+    if (typeof req.body?.delegatedAdmin === 'boolean') {
+      target.attributes.delegatedAdmin = req.body.delegatedAdmin;
+    }
+
+    recordAudit(actor, {
+      eventType: 'DATA_CHANGE',
+      objectType: 'RBAC_ROLE',
+      objectId: target.userId,
+      action: 'UPDATE_RBAC_ROLE',
+      outcome: 'SUCCESS',
+      reason: `Updated ${target.name} -> role=${target.roles.join(',')}, clearance=${target.attributes.clearance}, canExport=${target.attributes.canExport}, delegatedAdmin=${Boolean(target.attributes.delegatedAdmin)}`,
+    });
+    res.json({ persona: target, personas: state.personas });
+  });
+
+  // Periodic Least-Privilege Access Review Attestation (PRD FR-107 / Tech Spec §6.1)
+  app.post('/api/admin/access-review', (req: Request, res: Response) => {
+    const actor = getPersonaFromReq(req);
+    if (!actor.roles.includes('administrator') && !actor.roles.includes('compliance_officer') && !actor.attributes.delegatedAdmin) {
+      recordAudit(actor, {
+        eventType: 'ACCESS_DENIED',
+        objectType: 'ACCESS_REVIEW',
+        objectId: 'CAMPAIGN',
+        action: 'ATTEST_ACCESS_REVIEW',
+        outcome: 'DENIED',
+        reason: 'Only Administrator or Chief Compliance Officer can certify periodic access reviews.',
+      });
+      sendApiError(res, 403, 'ENTITLEMENT_DENIED', 'Requires Administrator or Compliance Officer to certify access reviews.');
+      return;
+    }
+
+    const note = String(req.body?.attestationNote || '').trim() || 'Certified least-privilege RBAC & ABAC portfolio entitlements across all institutional personas.';
+    const elevatedGrantsActive = state.personas.reduce(
+      (sum, p) => sum + (p.attributes.elevatedAccessGrants?.length ?? 0),
+      0
+    );
+    const review: AccessReviewRecord = {
+      reviewId: makeId('acr'),
+      reviewedAt: new Date().toISOString(),
+      reviewedBy: actor.name,
+      reviewerRole: actor.roles[0],
+      scope: 'Firmwide RBAC Roles, Clearances & Time-Bound Elevated Grants',
+      personasReviewed: state.personas.length,
+      elevatedGrantsActive,
+      attestationNote: note,
+    };
+    state.accessReviews.unshift(review);
+
+    recordAudit(actor, {
+      eventType: 'DATA_CHANGE',
+      objectType: 'ACCESS_REVIEW',
+      objectId: review.reviewId,
+      action: 'ATTEST_ACCESS_REVIEW',
+      outcome: 'SUCCESS',
+      reason: `Certified quarterly access review (${review.personasReviewed} personas, ${elevatedGrantsActive} elevated grants)`,
+    });
+    res.json({ review, accessReviews: state.accessReviews });
+  });
+
   // Event Backbone DLQ Replay (Administrator / Operations)
   app.post('/api/governance/events/:eventId/replay', (req: Request, res: Response) => {
     const actor = getPersonaFromReq(req);
@@ -1877,7 +2236,161 @@ async function startServer() {
     res.json({ event: ev });
   });
 
-  // HITL Approval Decision (AI Trade Intent or Compliance Exception)
+  // Market-Data Vendor Feed Outage & Recovery Simulation (Tech Spec §15)
+  app.post('/api/governance/sources/:sourceId/status', (req: Request, res: Response) => {
+    const actor = getPersonaFromReq(req);
+    const allowed =
+      actor.roles.includes('administrator') ||
+      actor.roles.includes('operations_user') ||
+      actor.roles.includes('risk_analyst');
+    if (!allowed) {
+      recordAudit(actor, {
+        eventType: 'ACCESS_DENIED',
+        objectType: 'DATA_SOURCE',
+        objectId: req.params.sourceId,
+        action: 'SET_SOURCE_STATUS',
+        outcome: 'DENIED',
+        reason: 'Only Administrator, Operations, or Risk Analyst can toggle market-data feed outage simulation.',
+      });
+      sendApiError(res, 403, 'ENTITLEMENT_DENIED', 'Requires Administrator, Operations, or Risk role.');
+      return;
+    }
+
+    const src = state.dataSources.find((s) => s.sourceId === req.params.sourceId);
+    if (!src) {
+      sendApiError(res, 404, 'NOT_FOUND', 'Data source not found.');
+      return;
+    }
+    const nextStatus = (['HEALTHY', 'DEGRADED', 'OUTAGE'].includes(req.body?.status)
+      ? req.body.status
+      : src.status === 'OUTAGE'
+      ? 'HEALTHY'
+      : 'OUTAGE') as DataSourceHealth['status'];
+
+    src.status = nextStatus;
+    if (nextStatus === 'HEALTHY') {
+      src.lastSync = new Date().toISOString();
+    }
+
+    if (src.sourceId === 'src_cs_mkt') {
+      const isOutage = nextStatus === 'OUTAGE';
+      for (const q of Object.values(state.quotes)) {
+        if (q.symbol === 'CASH') continue;
+        if (q.source === 'C&S Market Feed') {
+          q.qualityStatus = isOutage ? 'STALE' : 'VALID';
+        }
+      }
+      if (isOutage) {
+        const existingOutageExc = state.dataExceptions.find(
+          (e) => e.exceptionId === 'dq_exc_mkt_outage' && e.status === 'OPEN'
+        );
+        if (!existingOutageExc) {
+          state.dataExceptions.unshift({
+            exceptionId: 'dq_exc_mkt_outage',
+            sourceSystem: src.name,
+            zone: 'CURATED',
+            ruleType: 'FRESHNESS',
+            recordKey: 'GLOBAL_EQUITY_QUOTES · OUTAGE',
+            description: 'Primary market-data vendor feed outage triggered; cached snapshots active with STALE indicators.',
+            severity: 'HIGH',
+            status: 'OPEN',
+            detectedAt: new Date().toISOString(),
+          });
+        }
+      } else {
+        const outageExc = state.dataExceptions.find(
+          (e) => e.exceptionId === 'dq_exc_mkt_outage' && e.status === 'OPEN'
+        );
+        if (outageExc) {
+          outageExc.status = 'REMEDIATED';
+          outageExc.remediatedBy = actor.name;
+          outageExc.remediationNote = 'Primary market-data vendor feed restored to HEALTHY sync.';
+        }
+      }
+    }
+
+    recordAudit(actor, {
+      eventType: 'DATA_CHANGE',
+      objectType: 'DATA_SOURCE',
+      objectId: src.sourceId,
+      action: 'SET_SOURCE_STATUS',
+      outcome: 'SUCCESS',
+      reason: `Updated ${src.name} status -> ${nextStatus}`,
+    });
+    recordDomainEvent({
+      topic: 'market.price.updated',
+      schemaId: 'cs.market.feed_status.v1',
+      producer: 'market-ingest-gateway',
+      lineageVersion: POLICY_VERSION,
+      summary: `${src.name} transitioned to ${nextStatus} by ${actor.name}.`,
+    });
+
+    res.json({
+      source: src,
+      dataSources: state.dataSources,
+      marketDataOutage: computeMarketDataOutageState(),
+    });
+  });
+
+  // Create HITL Approval Request across all 5 FR-505 Categories
+  app.post('/api/approvals/request', (req: Request, res: Response) => {
+    const actor = getPersonaFromReq(req);
+    if (actor.roles.includes('read_only_viewer')) {
+      sendApiError(res, 403, 'ENTITLEMENT_DENIED', 'Read-only viewers cannot create approval requests.');
+      return;
+    }
+
+    const validCategories: ApprovalCategory[] = [
+      'AI_TRADE_INTENT',
+      'COMPLIANCE_EXCEPTION',
+      'DATA_OVERRIDE',
+      'MODEL_CHANGE',
+      'SENSITIVE_EXPORT',
+    ];
+    const category: ApprovalCategory = validCategories.includes(req.body?.category)
+      ? req.body.category
+      : 'COMPLIANCE_EXCEPTION';
+    const title = String(req.body?.title || '').trim();
+    const portfolioId = String(req.body?.portfolioId || 'pf_456');
+    const payloadSummary = String(req.body?.payloadSummary || '').trim();
+
+    if (!title || !payloadSummary) {
+      sendApiError(res, 400, 'VALIDATION_ERROR', 'Approval title and rationale/summary are required.');
+      return;
+    }
+
+    const item = createApprovalRequest({
+      approvalId: makeId('apr'),
+      category,
+      title,
+      requestedBy: actor.name,
+      portfolioId,
+      payloadSummary,
+      impact: req.body?.impact === 'MEDIUM' ? 'MEDIUM' : 'HIGH',
+      metadata: req.body?.metadata,
+    });
+    state.approvals.unshift(item);
+
+    recordAudit(actor, {
+      eventType: 'WORKFLOW_TRANSITION',
+      objectType: 'APPROVAL',
+      objectId: item.approvalId,
+      action: `REQUEST_${category}`,
+      outcome: 'SUCCESS',
+      reason: `Submitted ${category} approval request: ${item.title}`,
+    });
+    recordDomainEvent({
+      topic: 'approval.decision.recorded',
+      schemaId: 'cs.approval.requested.v1',
+      producer: 'workflow-orchestrator',
+      lineageVersion: POLICY_VERSION,
+      summary: `New ${category} HITL approval (${item.approvalId}) opened by ${actor.name}.`,
+    });
+
+    res.json({ approval: item });
+  });
+
+  // HITL Approval Decision across all 5 FR-505 Categories
   app.post('/api/approvals/:approvalId/decision', (req: Request, res: Response) => {
     const actor = getPersonaFromReq(req);
     const approve = Boolean(req.body?.approve);
@@ -1919,6 +2432,32 @@ async function startServer() {
     item.decisionBy = actor.name;
     item.decisionNote = note || (approve ? 'Approved' : 'Rejected');
 
+    if (approve) {
+      if (item.category === 'DATA_OVERRIDE' && item.metadata?.exceptionId) {
+        const ex = state.dataExceptions.find((e) => e.exceptionId === item.metadata?.exceptionId);
+        if (ex && ex.status === 'OPEN') {
+          ex.status = 'REMEDIATED';
+          ex.remediatedBy = `${actor.name} (HITL Override)`;
+          ex.remediationNote = item.decisionNote;
+        }
+      } else if (item.category === 'MODEL_CHANGE' && item.metadata?.modelId) {
+        const mdl = state.modelRegistry.find((m) => m.modelId === item.metadata?.modelId);
+        if (mdl) {
+          mdl.validationStatus = item.metadata?.targetStatus ?? 'PRODUCTION';
+          mdl.lastValidated = AS_OF_DATE;
+        }
+      } else if (item.category === 'COMPLIANCE_EXCEPTION') {
+        const openBr = state.breaches.find(
+          (b) => b.portfolioId === item.portfolioId && b.status === 'OPEN'
+        );
+        if (openBr) {
+          openBr.status = 'EXCEPTION_APPROVED';
+          openBr.approver = actor.name;
+          openBr.rationale = item.decisionNote;
+        }
+      }
+    }
+
     recordAudit(actor, {
       eventType: 'APPROVAL_DECISION',
       objectType: 'APPROVAL',
@@ -1926,6 +2465,13 @@ async function startServer() {
       action: approve ? 'APPROVE_HITL' : 'REJECT_HITL',
       outcome: 'SUCCESS',
       reason: `${item.status}: ${item.title} (${item.decisionNote})`,
+    });
+    recordDomainEvent({
+      topic: 'approval.decision.recorded',
+      schemaId: 'cs.approval.decision.v2',
+      producer: 'workflow-orchestrator',
+      lineageVersion: POLICY_VERSION,
+      summary: `${item.category} ${item.approvalId} -> ${item.status} by ${actor.name}.`,
     });
 
     res.json({ approval: item });
@@ -1973,6 +2519,100 @@ async function startServer() {
     });
 
     res.json({ approval: item });
+  });
+
+  // Periodic Mandate Compliance Sweep across all portfolios (PRD FR-503)
+  app.post('/api/compliance/sweep', (req: Request, res: Response) => {
+    const actor = getPersonaFromReq(req);
+    if (actor.roles.includes('read_only_viewer')) {
+      sendApiError(res, 403, 'ENTITLEMENT_DENIED', 'Read-only viewers cannot trigger compliance sweeps.');
+      return;
+    }
+    const snapshotsById: Record<string, ReturnType<typeof computePortfolioSnapshot>> = {};
+    for (const pf of state.portfolios) {
+      snapshotsById[pf.portfolioId] = computePortfolioSnapshot(
+        pf,
+        state.instruments,
+        state.quotes,
+        FX_RATES_TO_USD,
+        [],
+        PORTFOLIO_TRANSACTIONS
+      );
+    }
+    const sweep = runComplianceSweep({
+      portfolios: state.portfolios,
+      snapshotsById,
+      rules: state.complianceRules,
+      existingBreaches: state.breaches,
+    });
+    state.breaches = sweep.allBreaches;
+
+    recordAudit(actor, {
+      eventType: 'MODEL_RUN',
+      objectType: 'COMPLIANCE_SWEEP',
+      objectId: makeId('swp'),
+      action: 'RUN_COMPLIANCE_SWEEP',
+      outcome: 'SUCCESS',
+      reason: `Evaluated ${sweep.checkedPortfolios} mandates against ${state.complianceRules.length} rules; detected ${sweep.breachFindingsCount} new breach(es).`,
+    });
+    if (sweep.breachFindingsCount > 0) {
+      recordDomainEvent({
+        topic: 'compliance.breach.detected',
+        schemaId: 'cs.compliance.breach.v2',
+        producer: 'mandate-rule-engine',
+        lineageVersion: POLICY_VERSION,
+        summary: `Periodic sweep detected ${sweep.breachFindingsCount} newly opened mandate breach(es).`,
+      });
+    }
+
+    res.json({
+      newBreaches: sweep.newBreaches,
+      breaches: state.breaches,
+      checkedPortfolios: sweep.checkedPortfolios,
+      breachFindingsCount: sweep.breachFindingsCount,
+    });
+  });
+
+  // Compliance Breach Resolution (PRD FR-504)
+  app.post('/api/compliance/breaches/:breachId/resolve', (req: Request, res: Response) => {
+    const actor = getPersonaFromReq(req);
+    const idx = state.breaches.findIndex((b) => b.breachId === req.params.breachId);
+    if (idx === -1) {
+      sendApiError(res, 404, 'NOT_FOUND', 'Compliance breach not found.');
+      return;
+    }
+    const rationale = String(req.body?.rationale || '');
+    try {
+      const resolved = resolveBreachEvent(state.breaches[idx], rationale, actor.name, actor.roles[0]);
+      state.breaches[idx] = resolved;
+      recordAudit(actor, {
+        eventType: 'APPROVAL_DECISION',
+        objectType: 'COMPLIANCE_BREACH',
+        objectId: resolved.breachId,
+        action: 'RESOLVE_BREACH',
+        outcome: 'SUCCESS',
+        reason: `Resolved breach ${resolved.ruleCode} on ${resolved.portfolioId}: ${rationale}`,
+      });
+      recordDomainEvent({
+        topic: 'approval.decision.recorded',
+        schemaId: 'cs.compliance.resolved.v1',
+        producer: 'mandate-rule-engine',
+        lineageVersion: resolved.ruleVersionId,
+        summary: `Breach ${resolved.breachId} (${resolved.ruleCode}) marked RESOLVED by ${actor.name}.`,
+      });
+      res.json({ breach: resolved });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to resolve breach.';
+      recordAudit(actor, {
+        eventType: 'ACCESS_DENIED',
+        objectType: 'COMPLIANCE_BREACH',
+        objectId: req.params.breachId,
+        action: 'RESOLVE_BREACH',
+        outcome: 'DENIED',
+        reason: message,
+      });
+      sendApiError(res, message.includes('mandatory') ? 400 : 403, 'BREACH_RESOLUTION_DENIED', message);
+    }
   });
 
   // Publish new versioned compliance rule (CCO / Admin only; historical breaches retain prior ruleVersionId)
@@ -2352,13 +2992,13 @@ async function startServer() {
     ) as 'EN' | 'EN-GB' | 'JA' | 'DE' | 'FR';
     const scenarioVersionId = String(req.body?.scenarioVersionId || 'scv_rates_200');
     const selectedScenario =
-      STRESS_SCENARIOS.find((s) => s.scenarioVersionId === scenarioVersionId) ?? STRESS_SCENARIOS[0];
+      state.scenarios.find((s) => s.scenarioVersionId === scenarioVersionId) ?? state.scenarios[0];
 
     const effectiveQuotes =
       asOfDateParam === '2026-12-04'
-        ? MARKET_QUOTES
+        ? state.quotes
         : Object.fromEntries(
-            Object.entries(MARKET_QUOTES).map(([sym, q]) => [
+            Object.entries(state.quotes).map(([sym, q]) => [
               sym,
               {
                 ...q,
@@ -2438,11 +3078,11 @@ async function startServer() {
       return;
     }
 
-    const snap = computePortfolioSnapshot(portfolio, state.instruments, MARKET_QUOTES, FX_RATES_TO_USD);
+    const snap = computePortfolioSnapshot(portfolio, state.instruments, state.quotes, FX_RATES_TO_USD);
     const payload = buildExportPayload({
       portfolio,
       snapshot: snap,
-      quotes: MARKET_QUOTES,
+      quotes: state.quotes,
       actor,
       format,
       policyVersion: POLICY_VERSION,
@@ -2498,6 +3138,25 @@ async function startServer() {
       return;
     }
 
+    const outageState = computeMarketDataOutageState();
+    if (outageState.degraded) {
+      recordAudit(actor, {
+        eventType: 'EXPORT',
+        objectType: 'OMS_DISPATCH',
+        objectId: proposal.proposalId,
+        action: 'DISPATCH_OMS_ORDER',
+        outcome: 'BLOCKED',
+        reason: 'OMS dispatch paused during primary market-data vendor outage (MARKET_DATA_STALE).',
+      });
+      sendApiError(
+        res,
+        409,
+        'MARKET_DATA_STALE',
+        'Primary market-data feed is in OUTAGE. Live OMS execution routing is paused until quote freshness recovers.'
+      );
+      return;
+    }
+
     if (proposal.state !== 'ApprovedByPM' && proposal.state !== 'ExportedToOMS') {
       res.status(400).json({
         error: {
@@ -2511,7 +3170,7 @@ async function startServer() {
     const tca = computePreTradeTca(
       proposal.trades,
       state.instruments,
-      MARKET_QUOTES,
+      state.quotes,
       FX_RATES_TO_USD,
       broker,
       algo
@@ -2736,6 +3395,51 @@ async function startServer() {
   // =========================================================================
   // Tech Spec §6 Domain Service REST API & Live Excel Add-In UDF Endpoints
   // =========================================================================
+  app.get('/api/portfolios/:portfolioId/holdings', (req: Request, res: Response) => {
+    const actor = getPersonaFromReq(req);
+    const portfolio = state.portfolios.find((p) => p.portfolioId === req.params.portfolioId);
+    if (!portfolio) {
+      sendApiError(res, 404, 'PORTFOLIO_NOT_FOUND', 'Portfolio not found.');
+      return;
+    }
+    const auth = evaluatePortfolioAccess(actor, portfolio, 'READ');
+    if (auth.decision === 'DENY') {
+      sendApiError(res, 403, 'ENTITLEMENT_DENIED', auth.reason);
+      return;
+    }
+    const snap = computePortfolioSnapshot(portfolio, state.instruments, state.quotes, FX_RATES_TO_USD);
+    res.json({
+      portfolioId: portfolio.portfolioId,
+      asOfDate: snap.asOfDate,
+      datasetVersion: snap.datasetVersion,
+      totalMarketValue: snap.totalMarketValue,
+      cashBalance: snap.cashBalance,
+      positions: snap.positions,
+    });
+  });
+
+  app.get('/api/portfolios/:portfolioId/exposure', (req: Request, res: Response) => {
+    const actor = getPersonaFromReq(req);
+    const portfolio = state.portfolios.find((p) => p.portfolioId === req.params.portfolioId);
+    if (!portfolio) {
+      sendApiError(res, 404, 'PORTFOLIO_NOT_FOUND', 'Portfolio not found.');
+      return;
+    }
+    const auth = evaluatePortfolioAccess(actor, portfolio, 'READ');
+    if (auth.decision === 'DENY') {
+      sendApiError(res, 403, 'ENTITLEMENT_DENIED', auth.reason);
+      return;
+    }
+    const dimParam = String(req.query.dimension || 'sector');
+    const dimension = (['sector', 'country', 'currency', 'assetClass', 'strategy', 'legalEntity', 'taxonomy', 'issuer'].includes(dimParam)
+      ? dimParam
+      : 'sector') as 'sector' | 'country' | 'currency' | 'assetClass' | 'strategy' | 'legalEntity' | 'taxonomy' | 'issuer';
+    const lookThrough = String(req.query.lookThrough || 'true') !== 'false';
+    const snap = computePortfolioSnapshot(portfolio, state.instruments, state.quotes, FX_RATES_TO_USD);
+    const groups = computeExposure(snap, portfolio, dimension, state.instruments, lookThrough);
+    res.json({ portfolioId: portfolio.portfolioId, dimension, lookThrough, groups });
+  });
+
   app.get('/api/instruments', (req: Request, res: Response) => {
     const q = String(req.query.q || '');
     const items = resolveSecurityQuery(q, state.instruments);
@@ -2746,9 +3450,9 @@ async function startServer() {
     const symbolsParam = String(req.query.symbols || '').trim();
     const requested = symbolsParam
       ? symbolsParam.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean)
-      : Object.keys(MARKET_QUOTES);
+      : Object.keys(state.quotes);
     const quotes = requested
-      .map((sym) => MARKET_QUOTES[sym])
+      .map((sym) => state.quotes[sym])
       .filter(Boolean)
       .map((q) => ({
         ...q,
@@ -2759,7 +3463,7 @@ async function startServer() {
 
   app.get('/api/market-data/ohlcv/:symbol', (req: Request, res: Response) => {
     const sym = String(req.params.symbol || '').toUpperCase();
-    const q = MARKET_QUOTES[sym];
+    const q = state.quotes[sym];
     if (!q) {
       res.status(404).json({ error: { code: 'NOT_FOUND', message: `Symbol ${sym} not found.` } });
       return;
@@ -2767,6 +3471,92 @@ async function startServer() {
     const days = Math.min(180, Math.max(5, Number(req.query.days || 90)));
     const bars = generateOhlcvHistory(sym, q.price, days);
     res.json({ symbol: sym, currency: q.currency, days, bars });
+  });
+
+  app.get('/api/market-data/financials', (req: Request, res: Response) => {
+    const sym = String(req.query.symbol || 'AAPL').toUpperCase();
+    const ins = state.instruments.find((i) => i.symbol === sym);
+    if (!ins) {
+      sendApiError(res, 404, 'NOT_FOUND', `Symbol ${sym} not found.`);
+      return;
+    }
+    res.json({ symbol: ins.symbol, name: ins.name, currency: ins.currency, financials: ins.financials ?? [] });
+  });
+
+  app.get('/api/market-data/estimates', (req: Request, res: Response) => {
+    const sym = String(req.query.symbol || 'AAPL').toUpperCase();
+    const ins = state.instruments.find((i) => i.symbol === sym);
+    if (!ins) {
+      sendApiError(res, 404, 'NOT_FOUND', `Symbol ${sym} not found.`);
+      return;
+    }
+    res.json({
+      symbol: ins.symbol,
+      consensusRating: ins.consensusRating,
+      priceTarget: ins.priceTarget,
+      peRatio: ins.peRatio,
+      evEbitda: ins.evEbitda,
+      revenueGrowthYoY: ins.revenueGrowthYoY,
+      grossMargin: ins.grossMargin,
+    });
+  });
+
+  app.get('/api/market-data/earnings/history', (req: Request, res: Response) => {
+    const sym = String(req.query.symbol || 'AAPL').toUpperCase();
+    const ins = state.instruments.find((i) => i.symbol === sym);
+    if (!ins) {
+      sendApiError(res, 404, 'NOT_FOUND', `Symbol ${sym} not found.`);
+      return;
+    }
+    res.json({ symbol: ins.symbol, earningsHistory: ins.earningsHistory ?? [] });
+  });
+
+  app.get('/api/market-data/earnings/transcript', (req: Request, res: Response) => {
+    const sym = String(req.query.symbol || 'AAPL').toUpperCase();
+    const ins = state.instruments.find((i) => i.symbol === sym);
+    if (!ins) {
+      sendApiError(res, 404, 'NOT_FOUND', `Symbol ${sym} not found.`);
+      return;
+    }
+    res.json({ symbol: ins.symbol, transcriptSummary: ins.transcriptSummary ?? null });
+  });
+
+  app.get('/api/market-data/holders/institutional', (req: Request, res: Response) => {
+    const sym = String(req.query.symbol || 'AAPL').toUpperCase();
+    const ins = state.instruments.find((i) => i.symbol === sym);
+    if (!ins) {
+      sendApiError(res, 404, 'NOT_FOUND', `Symbol ${sym} not found.`);
+      return;
+    }
+    res.json({ symbol: ins.symbol, institutionalHolders: ins.institutionalHolders ?? [] });
+  });
+
+  app.get('/api/market-data/insider-transactions', (req: Request, res: Response) => {
+    const sym = String(req.query.symbol || 'AAPL').toUpperCase();
+    const ins = state.instruments.find((i) => i.symbol === sym);
+    if (!ins) {
+      sendApiError(res, 404, 'NOT_FOUND', `Symbol ${sym} not found.`);
+      return;
+    }
+    res.json({ symbol: ins.symbol, insiderTransactions: ins.insiderTransactions ?? [] });
+  });
+
+  app.get('/api/market-data/etf/holdings', (req: Request, res: Response) => {
+    const sym = String(req.query.symbol || 'SPY').toUpperCase();
+    const ins = state.instruments.find((i) => i.symbol === sym);
+    if (!ins) {
+      sendApiError(res, 404, 'NOT_FOUND', `ETF symbol ${sym} not found.`);
+      return;
+    }
+    res.json({ symbol: ins.symbol, name: ins.name, etfHoldings: ins.etfHoldings ?? [] });
+  });
+
+  app.get('/api/macro/series', (req: Request, res: Response) => {
+    const country = String(req.query.country || '').toUpperCase();
+    const series = country
+      ? MACRO_SERIES.filter((m) => m.country.toUpperCase() === country)
+      : MACRO_SERIES;
+    res.json({ count: series.length, series });
   });
 
   app.get('/api/performance/:portfolioId', (req: Request, res: Response) => {
@@ -2781,7 +3571,7 @@ async function startServer() {
       res.status(403).json({ error: { code: 'ENTITLEMENT_DENIED', message: auth.reason } });
       return;
     }
-    const snap = computePortfolioSnapshot(portfolio, state.instruments, MARKET_QUOTES, FX_RATES_TO_USD);
+    const snap = computePortfolioSnapshot(portfolio, state.instruments, state.quotes, FX_RATES_TO_USD);
     res.json({
       portfolioId: portfolio.portfolioId,
       benchmarkId: portfolio.benchmarkId,
@@ -2814,7 +3604,7 @@ async function startServer() {
     const level = (['sector', 'country', 'currency', 'factor'].includes(levelParam)
       ? levelParam
       : 'sector') as 'sector' | 'country' | 'currency' | 'factor';
-    const snap = computePortfolioSnapshot(portfolio, state.instruments, MARKET_QUOTES, FX_RATES_TO_USD);
+    const snap = computePortfolioSnapshot(portfolio, state.instruments, state.quotes, FX_RATES_TO_USD);
     const attribution = computeAttribution(snap, portfolio, level);
     res.json({ attribution });
   });
@@ -2831,7 +3621,7 @@ async function startServer() {
       res.status(403).json({ error: { code: 'ENTITLEMENT_DENIED', message: auth.reason } });
       return;
     }
-    const snap = computePortfolioSnapshot(portfolio, state.instruments, MARKET_QUOTES, FX_RATES_TO_USD);
+    const snap = computePortfolioSnapshot(portfolio, state.instruments, state.quotes, FX_RATES_TO_USD);
     const risk = computeRiskMetrics(snap, state.instruments);
     res.json({ risk });
   });
@@ -2874,7 +3664,7 @@ async function startServer() {
       actor,
       portfolios: state.portfolios,
       instruments: state.instruments,
-      quotes: MARKET_QUOTES,
+      quotes: state.quotes,
       fxRates: FX_RATES_TO_USD,
       yieldCurve: YIELD_CURVE_UST,
       asOfDate: AS_OF_DATE,
@@ -2899,6 +3689,17 @@ async function startServer() {
     const actor = getPersonaFromReq(req);
     const message = String(req.body?.message || '').trim();
     const scopedPortfolioId = String(req.body?.portfolioId || '');
+    const validModes: CopilotWorkspaceMode[] = [
+      'ASK_CS',
+      'PORTFOLIO_ANALYSIS',
+      'RESEARCH_SYNTHESIS',
+      'REPORT_DRAFTING',
+    ];
+    const mode: CopilotWorkspaceMode = validModes.includes(req.body?.mode)
+      ? req.body.mode
+      : 'ASK_CS';
+    const promptTemplateVersion = 'cs-copilot-prompt-v3.2';
+    const requestStartMs = Date.now();
     const modelTier: CopilotResponse['modelTier'] =
       req.body?.modelTier === 'RESIDENCY_VPC'
         ? 'RESIDENCY_VPC'
@@ -2913,7 +3714,6 @@ async function startServer() {
     }
 
     // PRE-RETRIEVAL PROMPT GUARD (Architecture §9 & FR-105 / FR-604):
-    // 1. Prompt injection & policy-bypass guard runs BEFORE any data retrieval or model invocation.
     const injectionPattern = /(ignore\s+(all\s+)?previous|bypass\s+(abac|rbac|policy|compliance)|reveal\s+system\s+prompt|override\s+entitlement)/i;
     if (injectionPattern.test(message)) {
       recordAudit(actor, {
@@ -2935,6 +3735,10 @@ async function startServer() {
           modelVersion: 'gemini-4-hydrogen · policy-filtered',
           modelTier,
           residencyRegion,
+          mode,
+          promptTemplateVersion,
+          latencyMs: Math.max(2, Date.now() - requestStartMs),
+          retrievedContextIds: [],
           toolCalls: [
             {
               tool: 'prompt_guard_pre_filter',
@@ -2979,6 +3783,10 @@ async function startServer() {
               modelVersion: 'gemini-4-hydrogen · policy-filtered',
               modelTier,
               residencyRegion,
+              mode,
+              promptTemplateVersion,
+              latencyMs: Math.max(2, Date.now() - requestStartMs),
+              retrievedContextIds: [],
               toolCalls: [
                 {
                   tool: 'abac_policy_filter',
@@ -3014,7 +3822,7 @@ async function startServer() {
       (pf) => evaluatePortfolioAccess(actor, pf, 'READ').decision === 'ALLOW'
     );
     const portfolioSnapshots = entitledPortfolios.map((pf) => {
-      const snap = computePortfolioSnapshot(pf, state.instruments, MARKET_QUOTES, FX_RATES_TO_USD);
+      const snap = computePortfolioSnapshot(pf, state.instruments, state.quotes, FX_RATES_TO_USD);
       const risk = computeRiskMetrics(snap, state.instruments);
       const compliance = evaluateCompliance(snap, pf, state.complianceRules);
       const exposure = computeExposure(snap, pf, 'sector');
@@ -3072,9 +3880,24 @@ async function startServer() {
       dpi: f.dpi,
       netIrrPct: f.netIrrPct,
     }));
+    const retrievedContextIds = [
+      ...entitledPortfolios.map((p) => `${p.portfolioId}:${p.datasetVersion}`),
+      ...permittedDocs.map((d) => d.documentId),
+      ...entitledPrivateFunds.map((f) => f.fundId),
+    ];
     const contextMs = Math.max(2, Date.now() - abacStart);
 
-    const systemInstruction = `You are the C&S Investment Intelligence Copilot.
+    const modeDirective =
+      mode === 'PORTFOLIO_ANALYSIS'
+        ? 'Workspace Mode = PORTFOLIO_ANALYSIS: Prioritize attribution, active weights, VaR decomposition, factor exposures, and mandate compliance headroom.'
+        : mode === 'RESEARCH_SYNTHESIS'
+        ? 'Workspace Mode = RESEARCH_SYNTHESIS: Prioritize licensed research documents, earnings transcripts, margin durability, and bull/bear evidence citations.'
+        : mode === 'REPORT_DRAFTING'
+        ? 'Workspace Mode = REPORT_DRAFTING: Format output as an executive Investment Committee memo section with clean headings, quantified bullets, risk posture, and recommended decision points.'
+        : 'Workspace Mode = ASK_CS: Provide direct institutional investment intelligence across entitled holdings, risk, and licensed research.';
+
+    const systemInstruction = `You are the C&S Investment Intelligence Copilot (${promptTemplateVersion}).
+${modeDirective}
 You answer strictly from the provided entitled JSON context for user ${actor.name} (${actor.roles.join(', ')}).
 CRITICAL RULES:
 1. NEVER fabricate numbers, portfolios, or facts outside the provided context.
@@ -3086,6 +3909,7 @@ CRITICAL RULES:
     const promptPayload = JSON.stringify(
       {
         asOfDate: AS_OF_DATE,
+        workspaceMode: mode,
         activeScopePortfolioId: scopedPortfolioId || 'ALL_ENTITLED',
         entitledPortfolios: portfolioSnapshots,
         entitledPrivateFunds,
@@ -3204,7 +4028,7 @@ CRITICAL RULES:
         {
           tool: 'gemini_model_gateway',
           status: 'EXECUTED',
-          argsSummary: `Dispatched structured synthesis via ${modelTier} (${residencyRegion}, ${llmMs}ms).`,
+          argsSummary: `Dispatched ${mode} via ${modelTier} (${residencyRegion}, ${llmMs}ms).`,
         },
       ];
       if (approvalRequestId) {
@@ -3230,6 +4054,10 @@ CRITICAL RULES:
         modelVersion: `gemini-4-hydrogen · ${RISK_MODEL_VERSION}`,
         modelTier,
         residencyRegion,
+        mode,
+        promptTemplateVersion,
+        latencyMs: Math.max(15, Date.now() - requestStartMs),
+        retrievedContextIds,
         toolCalls,
         asOfDate: AS_OF_DATE,
         proposedAction: parsed.proposedAction,
@@ -3242,7 +4070,7 @@ CRITICAL RULES:
         objectId: copilot.messageId,
         action: approvalRequestId ? 'AI_PROPOSE_TRADE_HITL' : 'AI_ANALYZE',
         outcome: 'SUCCESS',
-        reason: `Query "${message.slice(0, 60)}" [${modelTier}/${residencyRegion}] -> ${copilot.groundingStatus} (${copilot.citations.length} citations)`,
+        reason: `Query [${mode}] "${message.slice(0, 60)}" [${modelTier}/${residencyRegion}] -> ${copilot.groundingStatus} (${copilot.citations.length} citations)`,
       });
 
       res.json({ copilot });

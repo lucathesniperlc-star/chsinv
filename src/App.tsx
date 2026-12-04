@@ -16,14 +16,20 @@ import {
 } from 'lucide-react';
 import { globalWorkspaceSearch, GlobalSearchHit } from './domain/policyEngine';
 import {
+  ApprovalCategory,
   AuthSessionInfo,
   BatchScenarioRunResult,
+  Classification,
   CopilotResponse,
+  CopilotWorkspaceMode,
+  DataSourceHealth,
   ExecutionAlgo,
   OmsDispatchReceipt,
   OptimizationConstraints,
   OptimizationResult,
+  Role,
   ScenarioRunResult,
+  StressScenario,
   WatchlistAlert,
   WhatIfTrade,
 } from './domain/types';
@@ -629,6 +635,14 @@ export default function App() {
                 await refreshWorkspace();
                 return res;
               }}
+              onSaveScenario={async (payload) => {
+                const res = await apiFetch<{ scenario: StressScenario }>('/api/risk/scenarios', {
+                  method: 'POST',
+                  body: JSON.stringify(payload),
+                });
+                await refreshWorkspace();
+                return res.scenario;
+              }}
               onOptimizePortfolio={async ({
                 portfolioId,
                 constraints,
@@ -669,6 +683,37 @@ export default function App() {
                 });
                 await refreshWorkspace();
               }}
+              onRequestApproval={async (payload: {
+                category: ApprovalCategory;
+                title: string;
+                portfolioId: string;
+                payloadSummary: string;
+                impact?: 'HIGH' | 'MEDIUM';
+              }) => {
+                await apiFetch('/api/approvals/request', {
+                  method: 'POST',
+                  body: JSON.stringify(payload),
+                });
+                await refreshWorkspace();
+              }}
+              onRunComplianceSweep={async () => {
+                const res = await apiFetch<{ checkedPortfolios: number; breachFindingsCount: number }>(
+                  '/api/compliance/sweep',
+                  {
+                    method: 'POST',
+                    body: JSON.stringify({}),
+                  }
+                );
+                await refreshWorkspace();
+                return res;
+              }}
+              onResolveBreach={async (breachId: string, rationale: string) => {
+                await apiFetch(`/api/compliance/breaches/${breachId}/resolve`, {
+                  method: 'POST',
+                  body: JSON.stringify({ rationale }),
+                });
+                await refreshWorkspace();
+              }}
               onPublishRuleVersion={async (payload) => {
                 await apiFetch('/api/compliance/rules', {
                   method: 'POST',
@@ -690,7 +735,13 @@ export default function App() {
             <CopilotView
               data={data}
               selectedPortfolioId={selectedPortfolioId}
-              onAskCopilot={async (payload) => {
+              onAskCopilot={async (payload: {
+                message: string;
+                portfolioId?: string;
+                modelTier?: CopilotResponse['modelTier'];
+                residencyRegion?: string;
+                mode?: CopilotWorkspaceMode;
+              }) => {
                 const res = await apiFetch<{ copilot: CopilotResponse }>('/api/copilot/ask', {
                   method: 'POST',
                   body: JSON.stringify(payload),
@@ -726,10 +777,50 @@ export default function App() {
                 });
                 await refreshWorkspace();
               }}
+              onRequestApproval={async (payload: {
+                category: ApprovalCategory;
+                title: string;
+                portfolioId: string;
+                payloadSummary: string;
+                metadata?: Record<string, string>;
+              }) => {
+                await apiFetch('/api/approvals/request', {
+                  method: 'POST',
+                  body: JSON.stringify(payload),
+                });
+                await refreshWorkspace();
+              }}
               onUpdateEntitlement={async (targetUserId, portfolioId, grant, expiresInHours) => {
                 await apiFetch('/api/admin/entitlements', {
                   method: 'POST',
                   body: JSON.stringify({ targetUserId, portfolioId, grant, expiresInHours }),
+                });
+                await refreshWorkspace();
+              }}
+              onUpdateRole={async (payload: {
+                targetUserId: string;
+                role?: Role;
+                clearance?: Classification;
+                canExport?: boolean;
+                delegatedAdmin?: boolean;
+              }) => {
+                await apiFetch('/api/admin/roles', {
+                  method: 'POST',
+                  body: JSON.stringify(payload),
+                });
+                await refreshWorkspace();
+              }}
+              onAttestAccessReview={async (attestationNote?: string) => {
+                await apiFetch('/api/admin/access-review', {
+                  method: 'POST',
+                  body: JSON.stringify({ attestationNote }),
+                });
+                await refreshWorkspace();
+              }}
+              onToggleSourceStatus={async (sourceId: string, status: DataSourceHealth['status']) => {
+                await apiFetch(`/api/governance/sources/${sourceId}/status`, {
+                  method: 'POST',
+                  body: JSON.stringify({ status }),
                 });
                 await refreshWorkspace();
               }}

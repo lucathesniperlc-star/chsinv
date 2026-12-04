@@ -2164,6 +2164,16 @@ export const MODEL_REGISTRY: ModelRegistryEntry[] = [
     notes: 'Evaluates immutable crv_* rule versions with full snapshot lineage.',
   },
   {
+    modelId: 'mdl_risk_rc1',
+    name: 'Multi-Factor Equity Risk & 99% VaR Engine (RC1)',
+    version: 'rmv_8.0-rc1',
+    owner: 'Arjun Mehta (Enterprise Risk)',
+    category: 'RISK',
+    validationStatus: 'SHADOW',
+    lastValidated: '2026-12-03',
+    notes: 'Candidate release adding dynamic tail-correlation shrinkage; awaiting Model Governance approval for Production promotion.',
+  },
+  {
     modelId: 'mdl_ai',
     name: 'Ask C&S Permission-Aware Copilot',
     version: 'gemini-4-hydrogen',
