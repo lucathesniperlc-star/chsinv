@@ -1,0 +1,6 @@
+{
+  "name": "C&S Investment Intelligence",
+  "description": "Multi-portfolio investment intelligence workspace with holdings analytics, factor risk, pre-trade compliance, market research, and permission-aware AI copilot.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,1254 @@
+﻿Full PRD — C&S Maximum Viable Product (MVP) 
+
+
+1. Product definition 
+C&S MVP is a multi-portfolio investment intelligence workspace that lets an investment team ingest holdings, analyze portfolio exposure and performance, monitor risk and compliance, research securities and markets, and use a permission-aware AI copilot to generate cited analysis and draft reports. 
+The MVP deliberately combines the highest-value subset of an Aladdin-like portfolio/risk platform with a Bloomberg-like research and market-intelligence workspace. It does not include live order execution, exchange connectivity, settlement, fund accounting, or autonomous trading in this release. Aladdin’s core platform connects portfolio management, risk, trading, compliance, and operations through a common data process; Bloomberg 
+emphasizes market data, research, analytics, and execution workflows. 2. MVP objective
+[1] [2] 
+Enable an investment professional to complete this end-to-end workflow without leaving C&S: 
+Search security / issuer / macro topic 
+→ Review market, fundamental, ownership, and news context 
+→ View portfolio exposure and benchmark impact 
+→ Run scenario, attribution, liquidity, and compliance analysis → Ask the AI copilot for a cited portfolio risk narrative 
+→ Save evidence, export a report, and route it for review 
+The MVP must make portfolio decisions faster without weakening data trust, permission controls, or auditability. 
+3. Target customer and use case 
+Primary customer 
+A mid-sized asset manager, multi-family office, hedge fund, wealth manager, or institutional investment team managing public equities, ETFs, and cash. 
+Initial deployment 
+5–25 investment professionals. 
+10–500 portfolios or model portfolios. 
+Public equities, ETFs, cash, and selected index benchmarks. 
+USD plus up to 10 additional currencies. 
+Cloud-hosted, single-tenant or logically isolated multi-tenant deployment. 
+Primary jobs to be done 
+User 
+	Job to be done
+	Portfolio manager
+	Understand current exposure, benchmark drift, risk, and the impact of a proposed change
+	Risk analyst
+	Explain portfolio risk, run scenarios, monitor limits, and produce an auditable review
+	Research analyst 
+	Research a company or theme and connect evidence to portfolio impact
+	Compliance officer 
+	Ensure portfolios remain within mandates and restricted-list constraints
+	Investment committee 
+member
+	Review a concise, reproducible decision pack with drill-down evidence
+	Administrator 
+	Manage users, entitlements, data sources, and audit access
+	
+
+
+
+4. MVP scope 
+4.1 Included capabilities
+Capability 
+	MVP scope
+	Portfolio 
+management
+	Holdings, cash, positions, benchmarks, exposure, performance, attribution, what-if portfolios
+	Market data
+	Quotes, OHLCV history, fundamentals, estimates, earnings, transcripts, holders, insider activity, macro data, ETF holdings
+	Research
+	Global search, security pages, screeners, charts, watchlists, alerts, saved research artifacts
+	Risk 
+	Factor exposure, stress testing, scenario comparison, liquidity indicators, risk limits
+	Compliance 
+	Mandates, restricted lists, concentration/exposure limits, breach workflow
+	
+
+
+
+Capability 
+	MVP scope
+	AI copilot
+	Natural-language portfolio queries, research synthesis, cited risk narratives, report drafting
+	Governance 
+	SSO, RBAC/ABAC, data lineage, audit trail, approvals, data-quality console
+	Integrations
+	Finance-data APIs, custodian/portfolio file ingestion, Excel import/export, reporting export
+	
+
+
+
+The MVP can use the connected Realtime Finance Data source for ticker resolution, quotes, OHLCV history, company financials, ratios, estimates, analyst research, earnings history and transcripts, institutional holders, insider transactions, ETF holdings, peer comparison, stock screening, and macroeconomic indicators. These capabilities directly support the MVP’s security research, screening, event analysis, and portfolio-impact workflows. 
+4.2 Explicit exclusions 
+Capability
+	MVP 
+status
+	Reason
+	Live order placement 
+	Excluded
+	Requires broker/FIX integration, exchange approvals, and higher operational risk
+	FIX / EMS / OMS 
+	Excluded 
+	Deferred to Phase 2 after trade-intent workflow is proven
+	Settlement and reconciliation 
+	Excluded 
+	Requires custodian integrations and accounting controls
+	Full fund accounting / NAV 
+	Excluded 
+	Separate regulated accounting domain
+	Private-market capital calls and distributions
+	Excluded 
+	Requires specialized workflows and valuation data
+	Collateral and margin 
+	Excluded 
+	Requires prime-broker and risk-model integrations
+	Autonomous trading 
+	Excluded 
+	High-risk action; human approval is mandatory
+	Public retail investing 
+	Excluded 
+	Different compliance, UX, and regulatory profile
+	
+
+
+
+5. User personas 
+5.1 Portfolio manager — Priya
+Priya manages global equity and ETF portfolios. Each morning, she needs to know what changed, why performance diverged from benchmark, whether any limit is at risk, and what a proposed rebalance would do to exposure and risk. 
+Success means: Priya can review her book, test a trade, and prepare a committee-ready analysis in under 30 minutes. 
+5.2 Risk analyst — Arjun 
+Arjun monitors market, factor, concentration, liquidity, and compliance risk. He needs reproducible stress tests and a defensible explanation of why risk changed. 
+Success means: Arjun can run a scenario, identify the drivers, assign remediation, and export an audit-ready report. 
+5.3 Research analyst — Meera 
+Meera evaluates companies and investment themes. She needs to consolidate filings, earnings transcripts, estimates, valuation, ownership, news, and portfolio exposure into a decision-ready view. 
+Success means: Meera can produce a cited investment thesis and quantify its portfolio impact. 
+5.4 Compliance officer — Daniel 
+Daniel needs to ensure that every portfolio remains inside mandate rules and that exceptions are approved and documented. 
+Success means: Daniel can reproduce any compliance decision, breach, override, or approval from evidence. 
+6. User journeys 
+Journey 1 — Morning portfolio review
+1. Priya opens the Morning Review dashboard. 
+2. C&S shows overnight P&L, benchmark deviation, top contributors/detractors, limit status, and data exceptions. 
+3. She filters to an emerging-market technology sleeve. 
+4. She sees sector, country, currency, factor, and issuer concentration. 
+5. She opens a proposed trade and sees the projected exposure, risk, compliance, and cash impact. 
+6. She asks: “Explain the main drivers of this portfolio’s active risk versus benchmark.” 
+7. The copilot returns a cited narrative using positions, prices, factor exposures, and approved internal notes. 
+8. Priya saves the analysis and adds it to the committee pack. 
+Done when: The user completes the review without leaving C&S and every material number can be traced to source. 
+Journey 2 — Research-to-portfolio impact 
+1. Meera searches for a company or ticker. 
+2. She opens its security page: quote, fundamentals, ratios, estimates, earnings history, institutional holders, insider transactions, peers, news, and filings. 
+3. She reviews an earnings transcript and asks the copilot to summarize management guidance, risks, and consensus changes. 
+4. She saves charts and notes to a research artifact. 
+5. She selects affected portfolios and runs exposure, factor, and scenario impact. 6. She routes the thesis and evidence for review. 
+Done when: The research artifact preserves its evidence, portfolio impact, reviewer decision, and version history. 
+Journey 3 — Governed rebalance 
+1. Priya creates a proposed rebalance. 
+2. C&S calculates exposure, P&L, risk, liquidity, turnover, cash, and compliance impact. 3. A concentration rule produces a BLOCK result. 
+4. Priya adjusts the proposal or requests an exception. 
+5. Daniel reviews the evidence pack and approves or rejects it. 
+6. The approved trade intent is exported to the existing OMS or retained as a governed proposal. 
+Done when: The proposal, checks, exception, approval, and final state are fully auditable. 
+7. Functional requirements 
+Requirements use MUST, SHOULD, and MAY. 
+7.1 Identity and access
+ID 
+	Requirement 
+	Priority
+	FR 
+101
+	The system MUST support SSO through OIDC or SAML 2.0. 
+	P0
+	FR 
+102
+	The system MUST enforce MFA for privileged and administrative users. 
+	P0
+	FR 
+103
+	The system MUST support RBAC for at least these roles: portfolio manager, risk analyst, research analyst, compliance officer, operations user, administrator, read-only viewer.
+	P0
+	FR 
+104
+	The system MUST enforce portfolio-, strategy-, asset-class-, data-source-, and document level entitlements.
+	P0
+	FR 
+105
+	The system MUST prevent a user from retrieving, exporting, or receiving AI-generated content based on data they cannot access.
+	P0
+	
+
+
+
+ID 
+	Requirement 
+	Priority
+	FR 
+106
+	The system MUST record an immutable audit event for login, access denial, data change, model run, approval, export, and AI interaction.
+	P0
+	FR 
+107
+	The system SHOULD support delegated administration and time-bound elevated access. 
+	P1
+	
+
+
+
+Acceptance criteria 
+A user without access to Portfolio A cannot see its holdings, analytics, exports, or AI answers referencing Portfolio A. 
+Every denied access event includes user, resource, policy, timestamp, and reason code. An administrator can grant, modify, or revoke access with an effective time and approver. Exports inherit the requester’s entitlement scope. 
+7.2 Portfolio and holdings
+ID 
+	Requirement 
+	Priority
+	FR 
+201
+	The system MUST ingest and display portfolio holdings, cash, positions, transactions, and benchmarks.
+	P0
+	FR 
+202
+	The system MUST support multiple portfolios, books, strategies, currencies, and legal entities.
+	P0
+	FR 
+203
+	The system MUST display market value, cost basis, unrealized/realized P&L, weights, quantity, currency, and security-level detail.
+	P0
+	FR 
+204
+	The system MUST support portfolio grouping by strategy, legal entity, asset class, sector, geography, currency, issuer, and custom taxonomy.
+	P0
+	FR 
+205
+	The system MUST calculate portfolio and benchmark returns over daily, MTD, QTD, YTD, ITD, and custom periods.
+	P0
+	FR 
+206
+	The system MUST calculate active weight, benchmark drift, concentration, turnover, and cash drag.
+	P0
+	FR 
+207
+	The system MUST support what-if portfolios that do not alter production positions. 
+	P0
+	FR 
+208
+	The system MUST show the difference between current, benchmark, and proposed portfolios.
+	P0
+	FR 
+209
+	The system SHOULD support CSV/XLSX portfolio and holdings import with validation and preview.
+	P1
+	FR 
+210
+	The system SHOULD support tax-lot views where cost-basis data is available. 
+	P2
+	
+
+
+
+Acceptance criteria 
+A portfolio manager can compare current, benchmark, and proposed portfolios in one view. 
+A proposed trade updates exposure, risk, compliance, and cash projections without changing the production book. 
+Portfolio performance can be recalculated for a historical date without affecting current state reporting. 
+A holdings import with invalid rows creates a reviewable exception rather than silently loading partial data. 
+7.3 Market data and research
+ID 
+	Requirement 
+	Priority
+	FR 
+301
+	The system MUST provide global search across securities, issuers, ETFs, indices, macro series, news, filings, research, and internal notes.
+	P0
+	FR 
+302
+	The system MUST resolve ticker symbols and identifiers, including common variants such as BRK.B and BRK-B.
+	P0
+	FR 
+303
+	The system MUST display current quotes for equities, ETFs, indices, commodities, and crypto where licensed.
+	P0
+	FR 
+304
+	The system MUST display OHLCV price history and support interactive charting. 
+	P0
+	FR 
+305
+	The system MUST display company profile, sector, industry, financial statements, ratios, estimates, analyst research, and peer comparison where available.
+	P0
+	FR 
+306
+	The system MUST display earnings history, earnings calendar, and earnings-call transcripts where available.
+	P0
+	FR 
+307
+	The system MUST display institutional holders and insider transactions for supported US listed securities.
+	P1
+	FR 
+308
+	The system MUST display ETF holdings and allow look-through exposure analysis for supported ETFs.
+	P1
+	FR 
+309
+	The system MUST support macroeconomic indicator search and historical time-series charts.
+	P1
+	FR 
+310
+	The system MUST support screeners for public equities using saved filters. 
+	P1
+	FR 
+311
+	The system MUST support watchlists and alerts on price, news keyword, filing, earnings date, estimate change, or risk-limit threshold.
+	P0
+	FR 
+312
+	The system MUST allow users to save charts, notes, datasets, and analyses as versioned research artifacts.
+	P0
+	FR 
+313
+	The system MUST display the source, timestamp, license basis, and data-quality status for market data.
+	P0
+	
+
+
+
+Acceptance criteria 
+A user can search a ticker or company name and reach a security page within 2 seconds for cached data. 
+Search results respect the user’s market-data and research entitlements. 
+A saved chart retains a reproducible query or data snapshot, author, timestamp, and version. 
+An alert can be configured for price, news keyword, filing, earnings date, estimate change, or limit threshold. 
+7.4 Risk and analytics 
+ID 
+	Requirement 
+	Priority
+	FR 
+401
+	The system MUST calculate exposure by asset class, sector, country, currency, issuer, instrument, factor, and liquidity bucket.
+	P0
+	FR 
+402
+	The system MUST calculate portfolio volatility, beta, tracking error, concentration, drawdown, VaR or expected shortfall, and factor contribution to risk.
+	P0
+	FR 
+403
+	The system MUST support historical and hypothetical stress scenarios. 
+	P0
+	FR 
+404
+	The system MUST support predefined shocks for equity, rates, credit spreads, FX, volatility, inflation, and liquidity.
+	P0
+	FR 
+405
+	The system MUST allow users to compare current, historical, and proposed portfolios under the same scenario.
+	P0
+	FR 
+406
+	The system MUST calculate performance attribution for allocation, selection, currency, interaction, and factor effects.
+	P0
+	FR 
+407
+	The system MUST provide liquidity indicators including concentration, participation-rate estimate, and days-to-liquidate.
+	P1
+	FR 
+408
+	The system MUST version every risk model, factor model, scenario, and parameter set. 
+	P0
+	FR 
+409
+	The system MUST display model version, scenario version, as-of date, currency, assumptions, and data-quality status for every risk result.
+	P0
+	FR 
+410
+	The system SHOULD support optimization subject to risk, return, tracking error, turnover, liquidity, ESG, and compliance constraints.
+	P2
+	FR 
+411
+	The system SHOULD support climate-transition and physical-risk scenarios through pluggable providers.
+	P2
+	
+
+
+
+Acceptance criteria 
+A risk analyst can run a defined scenario across selected portfolios within the agreed SLA. 
+A scenario can be rerun and produce the same result given identical inputs, model version, and parameters. 
+Every risk result exposes its inputs, assumptions, model version, and limitations. A limit breach creates an alert, assigns an owner, and tracks remediation to closure. 
+Aladdin’s risk capabilities emphasize a consistent view of risk and return across asset classes, with granular exposure analysis by factor, sector, and other dimensions; its Risk Radar 
+[3] [4]
+capability emphasizes automated monitoring, threshold alerts, and remediation tracking. 
+7.5 Compliance and governance 
+ID 
+	Requirement 
+	Priority
+	FR 
+501
+	The system MUST encode investment guidelines, mandates, restricted lists, concentration limits, exposure limits, and liquidity constraints as versioned rules.
+	P0
+	FR 
+502
+	The system MUST run pre-trade compliance checks on proposed trades and rebalances. 
+	P0
+	FR 
+503
+	The system MUST run post-trade and periodic compliance checks. 
+	P0
+	FR 
+504
+	The system MUST create breach events with severity, rule, portfolio, security, measured value, threshold, owner, and remediation workflow.
+	P0
+	FR 
+505
+	The system MUST support approvals for limit exceptions, data overrides, model changes, sensitive exports, and high-impact AI actions.
+	P0
+	FR 
+506
+	The system MUST generate an evidence pack containing rule definition, inputs, calculation, decision, approver, and timestamp.
+	P0
+	FR 
+507
+	The system SHOULD support sanctions/watchlist screening and insider-list workflows. 
+	P1
+	
+
+
+
+Acceptance criteria 
+A proposed trade violating a blocking rule cannot advance without an approved exception. A limit exception cannot close without an authorized approver and recorded rationale. A compliance officer can reproduce a historical breach decision from the evidence pack. Rule changes create a new version and do not silently alter historical results. 
+7.6 AI copilot
+ID 
+	Requirement 
+	Priority
+	FR 
+601
+	The system MUST provide natural-language querying over entitled portfolio, risk, market, research, and compliance data.
+	P0
+	FR 
+602
+	The system MUST use retrieval-augmented generation over approved sources. 
+	P0
+	FR 
+603
+	The system MUST provide inline citations to documents, datasets, analytics results, and internal records.
+	P0
+	FR 
+604
+	The system MUST enforce permission-aware retrieval before generation. 
+	P0
+	FR 
+605
+	The system MUST display data as-of time, model version, confidence/uncertainty indicator, and limitations.
+	P0
+	FR 
+606
+	The system MUST route high-impact agent actions to human approval. 
+	P0
+	FR 
+607
+	The system MUST log prompt, retrieved context, tool calls, model version, output, user feedback, and final action.
+	P0
+	
+
+
+
+ID 
+	Requirement 
+	Priority
+	FR 
+608
+	The system MUST refuse to answer when grounding evidence is insufficient, rather than fabricate an answer.
+	P0
+	FR 
+609
+	The system SHOULD generate portfolio risk narratives, earnings summaries, research briefs, and committee-pack drafts.
+	P1
+	FR 
+610
+	The system SHOULD support an agent workflow that prepares a rebalance analysis and routes it for approval.
+	P2
+	FR 
+611
+	The system MAY support voice input subject to the same entitlement and audit controls. 
+	P3
+	
+
+
+
+Acceptance criteria 
+Every AI answer includes at least one citation or explicitly says that sufficient grounded evidence is unavailable. 
+A user cannot receive an AI answer that reveals data outside their entitlement scope. 
+An agent cannot create an order, alter a limit, export restricted data, or change a model without recorded approval. 
+An AI response can be reproduced from stored prompt, retrieved context, tool-call, and model-version metadata. 
+The copilot must follow a risk-based human-in-the-loop model: automate low-risk work, explain moderate-risk decisions, and require accountable approval for high-impact actions. 
+7.7 Reporting and collaboration
+ID 
+	Requirement 
+	Priority
+	FR 
+701
+	The system MUST support export to PDF, Excel, and CSV with entitlement-aware controls and audit logging.
+	P0
+	FR 
+702
+	The system MUST support scheduled reports for portfolio review, risk, and compliance. 
+	P1
+	FR 
+703
+	The system MUST support comments, mentions, and shared research artifacts with access controls.
+	P1
+	FR 
+704
+	The system SHOULD provide an embeddable analytics API and Excel add-in. 
+	P2
+	FR 
+705
+	The system SHOULD support report templates with dynamic portfolio, date, scenario, and language parameters.
+	P1
+	
+
+
+
+Acceptance criteria 
+A user can export only data they are entitled to view. 
+Every export records user, scope, format, timestamp, and purpose where required. A scheduled report uses the intended as-of date and marks late revisions. 
+8. Data requirements 
+8.1 Required data domains 
+Domain 
+	MVP requirement
+	Security 
+master
+	Instrument, issuer, identifiers, asset class, sector, country, currency, status, corporate actions
+	Portfolio 
+	Portfolio, account, strategy, mandate, position, transaction, cash, benchmark
+	Market data 
+	Quotes, OHLCV, FX, yields, curves, fundamentals, estimates, analyst research, macro series
+	Research 
+	News, filings, transcripts, research notes, internal documents
+	Risk 
+	Factor definitions, scenarios, risk results, attribution results, liquidity metrics
+	Compliance 
+	Rules, limits, breaches, exceptions, approvals
+	AI 
+	Prompts, retrieved context, citations, tool calls, model versions, feedback
+	Governance 
+	Users, roles, entitlements, audit events, lineage, data-quality results
+	
+
+
+
+8.2 Data-quality thresholds 
+Metric 
+	MVP threshold
+	Portfolio position completeness 
+	≥ 99.5%
+	Security-master reference completeness 
+	≥ 99% for active securities
+	Price freshness for liquid public equities 
+	≤ 15 minutes during market hours, subject to license
+	Corporate-action processing accuracy 
+	≥ 99.9% on sampled reconciliation
+	Data-quality exception closure within SLA 
+	≥ 90%
+	Analytics reproducibility 
+	100% for identical inputs and model version
+	AI citation coverage 
+	≥ 95%
+	AI factual-grounding evaluation score 
+	≥ 90%
+	
+
+
+
+9. Non-functional requirements
+ID 
+	Category 
+	Requirement
+	NFR 
+201
+	Performance
+	Portfolio and security views MUST return initial results within 2 seconds for cached data and 5 seconds for uncached queries.
+	NFR 
+202
+	Streaming
+	Licensed streaming quotes SHOULD reach the UI within 250 ms of vendor delivery.
+	NFR 
+203
+	Batch analytics
+	Standard risk runs for up to 500 portfolios MUST complete within the overnight window.
+	NFR 
+204
+	Ad hoc 
+analytics
+	Single-portfolio stress tests SHOULD complete within 60 seconds.
+	
+
+
+
+ID 
+	Category 
+	Requirement
+	NFR 
+205
+	Availability 
+	Core read/analytics services MUST target 99.9% monthly availability.
+	NFR 
+206
+	Scalability
+	The MVP SHOULD support 1,000 concurrent users, 10,000 portfolios, and 50 million positions.
+	NFR 
+207
+	Security
+	Data MUST be encrypted in transit and at rest; secrets MUST be centrally managed.
+	NFR 
+208
+	Auditability 
+	Audit records MUST be immutable, searchable, and retained per policy.
+	NFR 
+209
+	Observability
+	The system MUST provide tracing, structured logs, metrics, alerting, and service dashboards.
+	NFR 
+210
+	Accessibility 
+	The web workspace SHOULD meet WCAG 2.2 AA.
+	NFR 
+211
+	Disaster 
+recovery
+	The platform MUST define RPO and RTO per service tier.
+	NFR 
+212
+	Extensibility
+	New vendors, asset classes, models, and workflows MUST be added through versioned APIs/configuration.
+	
+
+
+
+10. MVP user interface 
+10.1 Information architecture
+C&S 
+├── Home / Morning Review 
+├── Portfolios 
+│ ├── Portfolio list 
+│ ├── Portfolio dashboard 
+│ ├── Holdings 
+│ ├── Exposure 
+│ ├── Performance & attribution 
+│ ├── What-if / rebalance 
+│ └── Compliance 
+├── Research 
+│ ├── Global search 
+│ ├── Security pages 
+│ ├── Screeners 
+│ ├── Watchlists 
+│ ├── Charts 
+│ ├── News & filings 
+│ └── Research artifacts 
+├── Risk 
+│ ├── Risk dashboard 
+│ ├── Factor analysis 
+│ ├── Scenarios 
+│ ├── Liquidity 
+│ ├── Limits & breaches 
+│ └── Model registry 
+├── Copilot 
+│ ├── Ask C&S 
+│ ├── Portfolio analysis 
+│ ├── Research synthesis 
+│ └── Report drafting 
+├── Data 
+│ ├── Sources 
+│ ├── Quality 
+│ ├── Exceptions 
+│ └── Lineage 
+└── Admin 
+├── Users & roles 
+├── Entitlements 
+├── Data sources 
+├── Models 
+└── Audit 
+10.2 Key screens 
+Screen 
+	Primary user 
+	Must-have elements
+	Morning Review 
+	PM, risk analyst
+	P&L, benchmark deviation, top contributors, limit status, data exceptions, alerts
+	Portfolio 
+dashboard
+	PM
+	Holdings, allocation, exposure, performance, cash, benchmark comparison
+	Security page
+	Research analyst, 
+PM
+	Quote, chart, fundamentals, estimates, earnings, holders, news, filings, portfolio exposure
+	What-if 
+rebalance
+	PM
+	Proposed trades, exposure delta, risk delta, compliance checks, approval routing
+	Risk studio 
+	Risk analyst
+	Factor exposures, stress scenarios, VaR/ES, liquidity, attribution, model version
+	Compliance 
+console
+	Compliance 
+officer
+	Rules, breaches, exceptions, approvals, evidence packs
+	Copilot
+	All investment 
+users
+	Chat, cited answers, data scope selector, confidence, limitations, feedback
+	Data-quality 
+console
+	Data steward 
+	Freshness, completeness, errors, exceptions, lineage, source health
+	
+
+
+
+11. MVP architecture
+flowchart TB 
+subgraph Users["Users"] 
+PM["Portfolio Manager"] 
+RA["Risk Analyst"] 
+RAN["Research Analyst"] 
+CO["Compliance Officer"] 
+end 
+subgraph Experience["Experience Layer"] 
+WEB["Web Workspace"] 
+API["API / BFF"] 
+COPILOT["AI Copilot"] 
+end 
+subgraph Services["Domain Services"] PORT["Portfolio Service"] 
+RISK["Risk & Scenario Service"] 
+PERF["Performance & Attribution"] 
+COMP["Compliance & Limits"] 
+RES["Research & Documents"] 
+DATA["Data Quality & Lineage"] 
+AIGW["AI Orchestration"] 
+end 
+subgraph Data["Data Platform"] 
+LAKE["Lakehouse<br/>Raw / Curated / Gold"] TS["Time-Series Store"] 
+VEC["Vector Index"] 
+GRAPH["Lineage Graph"] 
+QUEUE["Event Queue"] 
+end 
+subgraph External["Data Sources"] 
+FIN["Finance Data APIs"] 
+FILES["Custodian / Portfolio Files"] NEWS["News / Filings"] 
+MACRO["Macro Data"] 
+end 
+subgraph Control["Control Plane"] 
+AUTH["SSO / RBAC / ABAC"] 
+AUDIT["Immutable Audit"] 
+POLICY["Entitlement Policy"] 
+MODELS["Model Registry"] 
+OBS["Observability"] 
+end 
+Users --> WEB --> API 
+API --> PORT 
+API --> RISK 
+API --> PERF 
+API --> COMP 
+API --> RES 
+COPILOT --> AIGW 
+AIGW --> VEC 
+AIGW --> PORT 
+AIGW --> RISK 
+AIGW --> POLICY 
+AIGW --> AUDIT 
+External --> QUEUE --> LAKE 
+LAKE --> TS 
+LAKE --> VEC 
+LAKE --> GRAPH 
+LAKE --> DATA
+PORT --> RISK 
+PORT --> PERF 
+PORT --> COMP 
+RISK --> MODELS 
+DATA --> AUDIT 
+POLICY --> API 
+POLICY --> AIGW 
+OBS --> Services 
+12. Database schema scope 
+The MVP requires these primary tables: 
+Domain 
+	Tables
+	Identity 
+	tenant, app_user, role, permission, role_permission, user_role, entitlement
+	Security 
+master
+	legal_entity, instrument, instrument_version, security_identifier, instrument_classification, corporate_action
+	Portfolio
+	portfolio, account, strategy, mandate, position, position_lot, cash_balance, transaction
+	Benchmark 
+	benchmark, benchmark_constituent, portfolio_benchmark
+	Market data 
+	price, fx_rate, yield_curve, yield_curve_point
+	Risk
+	risk_model, risk_model_version, factor, factor_exposure, scenario, scenario_version, scenario_shock, risk_result
+	Performance 
+	performance_result, attribution_result
+	Compliance
+	compliance_rule, compliance_rule_version, compliance_result, breach, approval
+	Research/AI
+	document, document_chunk, research_artifact, ai_conversation, ai_message, ai_tool_call, ai_citation
+	Governance
+	data_source, dataset, dataset_version, transformation, data_lineage, data_quality_rule, data_quality_result, data_exception, audit_event
+	
+
+
+
+13. Success metrics
+Metric 
+	Baseline 
+	MVP target
+	Daily active pilot users 
+	TBD 
+	≥ 80% within 60 days
+	Portfolio-review preparation time 
+	TBD 
+	30% reduction
+	Manual research consolidation time 
+	TBD 
+	30% reduction
+	Risk-report preparation time 
+	TBD 
+	40% reduction
+	Analytics reconciliation accuracy 
+	TBD 
+	≥ 99.5%
+	Data-quality exception closure within SLA 
+	TBD 
+	≥ 90%
+	AI citation coverage 
+	N/A 
+	≥ 95%
+	
+
+
+
+Metric 
+	Baseline 
+	MVP target
+	AI factual-grounding score 
+	N/A 
+	≥ 90%
+	Unauthorized data-access incidents 
+	0 
+	0
+	High-impact actions without approval 
+	0 
+	0
+	Pilot NPS / user trust score 
+	TBD 
+	≥ 40 NPS or ≥ 4.2/5 trust score
+	
+
+
+
+14. Release plan 
+Release 
+	Timing 
+	Scope 
+	Exit criteria
+	R0: Foundation
+	Months 1– 
+2
+	Cloud, security, ingestion, data 
+contracts, UX foundations
+	Secure platform and trusted data pipeline
+	R1: Portfolio core
+	Months 
+3–4
+	Holdings, exposure, performance, benchmark, what-if
+	Pilot users view trusted portfolio analytics
+	R2: Risk and 
+compliance
+	Months 
+5–6
+	Scenarios, factor risk, attribution, limits, breach workflow
+	Risk review is reproducible and auditable
+	R3: Market 
+intelligence
+	Months 7– 
+9
+	Search, security pages, screeners, charts, alerts, research artifacts
+	Search-to-portfolio-impact 
+workflow works
+	R4: AI and GA 
+readiness
+	Months 
+10–12
+	Copilot, report drafting, APIs, Excel add-in, hardening
+	AI meets grounding and 
+permission thresholds; GA 
+approved
+	
+
+
+
+15. Stage gates 
+Gate 
+	Timing 
+	Evidence 
+	Pass criteria
+	G1: Foundation
+	Month 
+2
+	Architecture, threat model, data contracts, ingestion demo, RBAC/audit demo
+	Security and data owners approve
+	G2: Portfolio 
+MVP
+	Month 
+4
+	UAT, reconciliation evidence, performance test
+	No P0 defects; analytics 
+reconcile
+	G3: Risk 
+readiness
+	Month 
+6
+	Model documentation, backtests, scenario evidence, approval workflow
+	Risk results reproducible and approved
+	G4: AI 
+readiness
+	Month 
+11
+	Evaluation suite, citation tests, permission tests, red-team results
+	No data leakage; grounding threshold met
+	G5: GA 
+readiness
+	Month 
+12
+	Load test, DR test, pen-test remediation, runbooks, support model
+	All P0/P1 controls closed
+	
+
+
+
+16. Risks and mitigations
+Risk 
+	Impact 
+	Mitigation
+	Market-data licensing 
+restrictions
+	High
+	Legal review before ingestion; entitlement-aware distribution; no unlicensed redistribution
+	Poor source-data quality 
+	High 
+	Golden-record layer, validation, stewardship workflow, lineage
+	
+
+
+
+Risk 
+	Impact 
+	Mitigation
+	AI hallucination or data 
+leakage
+	High
+	RAG-only answers, citations, permission-aware retrieval, evaluation, HITL
+	Model risk 
+	High 
+	Model registry, validation, backtesting, approvals, monitoring
+	Integration complexity 
+	Medium
+	Standard contracts, adapters, sandbox environments, phased onboarding
+	Scope creep toward trading 
+	High 
+	Keep OMS/FIX out of MVP; maintain a gated Phase 2 roadmap
+	Low adoption 
+	Medium
+	Excel interoperability, fast search, role-specific workflows, pilot feedback loop
+	
+
+
+
+17. Open questions 
+1. Which client segment is the first beachhead: all asset manager, family office, hedge fund, wealth manager, and pension fund
+
+
+
+2. Which asset classes are in the first release:
+All asset class public equities and ETFs , and fixed income 
+
+Asset class
+	
+
+	Rationale
+	Public equities
+	Include
+	Clear data availability, established factor models, strong research use cases
+	ETFs
+	Include
+	Enables portfolio construction, look-through exposure, and benchmark workflows
+	Cash
+	Include
+	Required for accurate portfolio views and rebalancing
+	Fixed income
+	Fast follow
+	High-value but requires curves, credit, accruals, duration, and more complex pricing
+	FX
+	Limited
+	Include as a currency-exposure and conversion layer, not as a standalone trading asset class
+	Derivatives
+	Exclude initially
+	Requires pricing, margin, collateral, and model-risk depth
+	Commodities
+	Exclude initially
+	Requires specialized market data and risk models
+	Private markets
+	Read-only later
+	Requires NAV, capital calls, valuations, and look-through
+	Crypto
+	Exclude initially
+	Different custody, pricing, and regulatory requirements
+	
+
+3. Which market-data vendors are licensed, and what redistribution rights apply?
+
+Data domain
+	Recommended approach
+	Real-time and delayed quotes
+	Licensed market-data vendor; entitlement-controlled display
+	Historical prices / OHLCV
+	Licensed historical-data provider plus internal curated store
+	Fundamentals and estimates
+	Specialist fundamentals provider
+	Fixed income pricing and curves
+	Bond pricing, evaluated pricing, and curve provider
+	News and filings
+	Licensed news/filings provider
+	ESG and climate
+	Specialist ESG provider
+	Reference data
+	Security-master/reference-data provider plus internal curation
+	Macro data
+	Official-statistical-source aggregation plus licensed provider where needed
+	
+
+Redistribution rights
+The platform must enforce these rules at the API, UI, export, and AI-retrieval layers:
+* Internal display only: Data may be viewed by entitled users but not exported or redistributed.
+* Internal use with export: Data may appear in internal reports but not be sent to external clients without a license right.
+* Client-reportable: Data may be included in client-facing reports under defined attribution and usage rules.
+* AI-retrievable: Data may be used as retrieval context only if the vendor agreement permits model processing.
+* No-model-training: Vendor data must not be used to train, fine-tune, or improve foundation models unless explicitly licensed.
+* Attribution required: Source and timestamp must be displayed where contractually required.
+* Geographic restrictions: Some feeds may be restricted by user location, entity, or jurisdiction.
+
+
+Non-negotiable technical control:
+Every data field carries source_system, license_basis, entitlement_tags, permitted_use, and redistribution_right. The AI copilot must refuse to retrieve or generate from data outside the user’s permitted use.
+Decision:
+Build a vendor-agnostic data-ingestion and entitlement layer. Start with one primary market-data provider for quotes/history, one fundamentals/estimates provider, one news/filings provider, and one fixed-income pricing provider. Do not assume any vendor data can be exported, shared with clients, or used for AI without explicit contractual rights.
+
+4. Will the platform be multi-tenant SaaS, single-tenant hosted, or deployable in client VPC?
+
+Deployment model
+	Use case
+	Recommendation
+	Multi-tenant SaaS
+	Most asset managers and family offices
+	Default
+	Single-tenant hosted SaaS
+	Clients needing stronger isolation
+	Offer as premium tier
+	Client VPC / private cloud
+	Regulated institutions, data-residency-sensitive clients
+	Offer from GA or early enterprise phase
+	On-premises
+	Rare, high-control clients
+	Defer unless strategically necessary
+	Hybrid
+	Client positions remain on-premises; analytics in cloud
+	Support via secure connectors
+	Recommended architecture
+text
+Shared multi-tenant control plane
++ tenant-isolated data domains
++ optional dedicated compute/data stack
++ optional client-VPC deployment
+Tenant isolation requirements
+* Logical isolation by tenant_id at minimum.
+* Row-level security and encryption-key separation for sensitive tenants.
+* Optional dedicated database/schema/compute for premium clients.
+* Tenant-specific encryption keys where required.
+* No cross-tenant AI retrieval, model training, or analytics leakage.
+* Tenant-specific data-retention and deletion policies.
+* Clear data-export and tenant-exit capability.
+
+
+
+
+5. Which jurisdictions and regulatory regimes must be supported at launch? 
+
+Jurisdiction
+	Priority
+	Reason
+	India
+	P0
+	Home market, growing asset-management and wealth ecosystem
+	United States
+	P0
+	Large institutional market, but higher regulatory and market-data complexity
+	United Kingdom
+	P0
+	Major asset-management center
+	European Union
+	P0
+	Important but adds GDPR, MiFID, and cross-border complexity
+	Singapore
+	P0
+	Strong institutional and family-office hub
+	UAE / GCC
+	P0
+	Strategic regional opportunity and family-office demand
+	
+regulatory baseline
+At launch, support:
+
+Enterprise identity, MFA, RBAC/ABAC, and audit logging.
+Data classification, retention, deletion, and residency controls.
+Access reviews and least-privilege entitlements.
+Immutable audit trail for material decisions and AI interactions.
+Configurable compliance rules, restricted lists, and approval workflows.
+Data-processing agreements and vendor-license compliance.
+AI governance: model inventory, versioning, evaluation, human approval, and incident response.
+
+
+
+6. Will the MVP replace an existing OMS, integrate with one, or only export approved trade intents? 
+
+Portfolio manager creates proposed rebalance
+→ Meridian calculates exposure, risk, liquidity, compliance impact
+→ Compliance checks run
+→ Exception requested if needed
+→ Portfolio manager and compliance officer approve
+→ Approved trade intent exported to existing OMS / EMS
+→ Execution and settlement remain in existing systems
+
+
+
+Integration
+	
+
+	
+
+	CSV/XLSX trade-intent export
+	Yes
+	
+
+	REST API to OMS
+	Yes
+	
+
+	FIX connectivity
+	yes
+	
+
+	EMS / broker gateway
+	yes
+	
+
+	Allocation and settlement
+	yes
+	
+
+	TCA
+	yes
+	
+
+	
+
+
+7. What is the target private-markets scope: excluded, read-only holdings, or full lifecycle? 
+
+
+Capability
+	Recommendation
+	Private-market full lifecycle
+	include
+	Fund holdings and NAV
+	Read-only Include
+	Look-through exposure
+	Include 
+	Capital calls
+	Include
+	Distributions
+	Include
+	Valuations and marks
+	Include
+	Commitments and unfunded commitments
+	Include
+	Private-company research
+	Include
+	Private-credit underwriting
+	Include
+	
+
+
+
+
+8. Which AI models may be used, and are client-data residency or self-hosting requirements 
+mandatory? 
+
+AI architecture :
+User request
+→ Policy and entitlement check
+→ Retrieval from permitted sources
+→ Model gateway
+→ Approved model
+→ Citation and grounding validation
+→ Human approval for high-impact actions
+→ Audit log
+Model policy:
+
+Requirement
+	Recommendation
+	Model provider lock-in
+	Avoid
+	Model choice
+	Configurable per tenant and use case
+	Data residency
+	Enforce by tenant, region, and data classification
+	Self-hosting
+	Support for sensitive clients
+	Fine-tuning on client data
+	Only with explicit contractual consent
+	Model training on client data
+	Default: prohibited
+	Retrieval grounding
+	Mandatory
+	Citations
+	Mandatory
+	Human approval
+	Mandatory for high-impact actions
+	Prompt/response audit
+	Mandatory
+	Model evaluation
+	Mandatory before production release
+	Model tiers
+
+Tier
+	Use case
+	Deployment
+	: Standard SaaS
+	General research, summarization, portfolio Q&A
+	Tenant-isolated managed model
+	: Residency-sensitive
+	EU, regulated clients, confidential mandates
+	Regional inference or client-VPC model
+	Self-hosted
+	Strict data-control clients
+	Open-weight model in client VPC/on-premises
+	Specialized
+	Risk narratives, structured extraction, classification
+	Smaller domain-tuned models
+	Non-negotiable AI controls
+* No client data is used to train foundation models by default.
+* No AI output is accepted without citations or an explicit insufficiency notice.
+* No AI action can bypass entitlement checks.
+* No high-impact action executes without human approval.
+* Every prompt, retrieval, tool call, output, and approval is auditable.
+* Every model and prompt template is versioned.
+* Every tenant can configure approved models, prohibited models, and data-processing boundaries.
+
+
+
+
+⁂

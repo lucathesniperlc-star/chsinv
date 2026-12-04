@@ -1,0 +1,1084 @@
+﻿C&S Technical Specifications Document 
+Product: C&S Investment Intelligence Platform 
+Release: MVP / Maximum Viable Product 
+Version: 1.0 
+Date: December 4, 2026 
+Status: For engineering review 
+Related document: C&S Full PRD — MVP 
+1. Purpose 
+This document defines the technical architecture, components, interfaces, data contracts, security controls, deployment model, and engineering acceptance criteria for the C&S MVP. It translates the product requirements into an implementable system design for a multi asset investment intelligence workspace. 
+The MVP delivers portfolio intelligence, market research, risk analytics, compliance monitoring, and a permission-aware AI copilot. It does not include live order execution, FIX connectivity, settlement, fund accounting, or autonomous trading. 
+2. System context
+flowchart LR 
+subgraph Users["Users"] 
+PM["Portfolio Manager"] 
+RA["Risk Analyst"] 
+RAN["Research Analyst"] 
+CO["Compliance Officer"] 
+ADMIN["Administrator"] 
+end 
+subgraph C&S["C&S Platform"] 
+WEB["Web Workspace"] 
+BFF["API Gateway / BFF"] 
+COPILOT["AI Copilot"] 
+SVC["Domain Services"] 
+DATA["Data Platform"] 
+CTRL["Control Plane"] 
+end 
+subgraph Sources["External Sources"] 
+FIN["Finance Data APIs"] 
+FILES["Portfolio / Custodian Files"] 
+NEWS["News / Filings"] 
+MACRO["Macro Data"] 
+end 
+subgraph Downstream["Downstream Systems"] 
+OMS["Existing OMS"] 
+BI["BI / Reporting"] 
+EMAIL["Email / Slack"] 
+end 
+Users --> WEB --> BFF 
+BFF --> SVC 
+BFF --> COPILOT 
+Sources --> DATA 
+DATA --> SVC 
+SVC --> OMS 
+SVC --> BI 
+SVC --> EMAIL 
+CTRL --> BFF 
+CTRL --> SVC 
+CTRL --> COPILOT 
+3. Architecture principles
+1. Single golden record: Analytics consume versioned, validated golden data, not raw vendor feeds. 
+2. Immutable raw capture: Source payloads are retained append-only; corrections create new versions. 
+3. Provenance by default: Every result exposes source, business date, dataset version, transformation version, and model version. 
+4. Policy at every boundary: Authorization is enforced at gateway, service, data, retrieval, export, and AI-tool boundaries. 
+5. Event-driven integration: Source updates, corporate actions, compliance events, approvals, and AI actions flow through a durable event backbone. 
+6. Reproducible analytics: Identical inputs, parameters, and model versions produce identical outputs. 
+7. Human-controlled autonomy: AI may research and recommend, but cannot execute consequential actions without approval. 
+8. Vendor abstraction: Market data, research, custodians, and model providers sit behind stable adapters. 
+9. Secure by default: Least privilege, encryption, audit logging, and entitlement filtering are baseline requirements. 
+10. Modular delivery: Domain services can evolve independently behind versioned contracts. 
+4. Logical architecture
+flowchart TB 
+subgraph Experience["Experience Layer"] UI["React Web Workspace"] 
+BFF["GraphQL BFF / REST Gateway"] 
+EXPORT["Export Service"] 
+NOTIFY["Notification Service"] 
+end 
+subgraph Domain["Domain Services"] PORT["Portfolio Service"] 
+SEC["Security Master Service"] 
+MD["Market Data Service"] 
+RISK["Risk & Scenario Service"] 
+PERF["Performance Service"] 
+COMP["Compliance Service"] 
+RES["Research Service"] 
+AI["AI Orchestration Service"] 
+WF["Workflow Service"] 
+DQ["Data Quality Service"] 
+end 
+subgraph Compute["Analytics Compute"] FACTOR["Factor Engine"] 
+SCENARIO["Scenario Engine"] 
+ATTR["Attribution Engine"] 
+LIQ["Liquidity Engine"] 
+OPT["Optimization Engine"] 
+EMBED["Embedding Service"] 
+end 
+subgraph DataLayer["Data Layer"] 
+RAW["Raw Zone"] 
+CURATED["Curated Zone"] 
+GOLD["Gold Zone"] 
+TSDB["Time-Series Store"] 
+VECDB["Vector Store"] 
+GRAPHDB["Lineage / Graph Store"] 
+QUEUE["Kafka / Redpanda"] 
+end 
+subgraph Control["Control Plane"] 
+IAM["Identity & Entitlements"] 
+AUDIT["Audit Service"] 
+CATALOG["Data Catalog"] 
+REGISTRY["Model Registry"] 
+OBS["Observability"] 
+SECRETS["Secrets / KMS"] 
+end 
+UI --> BFF 
+BFF --> Domain 
+BFF --> Compute 
+COPILOT --> AI 
+AI --> VECDB 
+AI --> Domain 
+Domain --> QUEUE 
+Queue["Queue"] --> DataLayer 
+DataLayer --> Compute 
+Compute --> DataLayer 
+Control --> Experience 
+Control --> Domain 
+Control --> DataLayer 
+5. Technology stack
+Layer 
+	Recommended technology 
+	Rationale
+	Web frontend 
+	React 18+, TypeScript, Next.js or React Router
+	Component reuse, typed APIs, 
+enterprise ecosystem
+	UI components
+	Design system, TanStack Table, AG Grid, 
+Recharts/Plotly, D3
+	Dense grids, charts, and accessible enterprise UX
+	API 
+	GraphQL BFF plus REST/gRPC domain APIs
+	Flexible workspace queries; 
+efficient service contracts
+	Backend 
+services
+	Python FastAPI for analytics/AI; Java Spring Boot or Go for core transactional services
+	Strong analytics ecosystem plus scalable service tier
+	Event 
+streaming
+	Kafka or Redpanda with Avro/Protobuf schema registry
+	Durable event flow, replay, and 
+decoupling
+	Workflow 
+	Temporal
+	Durable long-running workflows, retries, approvals
+	Lakehouse 
+	Iceberg or Delta Lake on S3/ADLS/GCS
+	Versioned tables, time travel, 
+governance
+	Query 
+warehouse
+	Snowflake, Databricks SQL, BigQuery, or Trino
+	Portfolio, risk, and research 
+analytics
+	Time-series 
+store
+	ClickHouse, QuestDB, TimescaleDB, or kdb+/q
+	High-volume market and analytics data
+	Search 
+	OpenSearch or Elasticsearch
+	Security, document, and entity search
+	Vector store 
+	pgvector, Qdrant, Weaviate, or Pinecone
+	Permission-aware semantic 
+retrieval
+	Cache 
+	Redis
+	Session, entitlement, reference data, and query caching
+	Identity 
+	Entra ID, Okta, or Keycloak via OIDC/SAML 
+	Enterprise SSO and MFA
+	Authorization 
+	OPA/Cedar-style policy engine plus ABAC
+	Fine-grained entitlement 
+enforcement
+	Observability 
+	OpenTelemetry, Prometheus, Grafana, Loki 
+	Tracing, metrics, logs, alerting
+	Deployment 
+	Kubernetes, Docker, Terraform, Argo CD
+	Repeatable cloud-native 
+deployment
+	
+
+
+
+6. Service specifications 
+6.1 Identity and entitlement service
+Responsibility: Authenticate users, manage roles, evaluate entitlements, and issue authorization decisions. 
+Key APIs 
+POST /auth/token 
+POST /auth/refresh 
+GET /users/{userId} 
+POST /roles 
+POST /entitlements 
+POST /authorization/evaluate 
+GET /audit/events 
+Authorization model 
+{ 
+"subject": { 
+"user_id": "usr_123", 
+"roles": ["portfolio_manager"], 
+"attributes": { 
+"region": "APAC", 
+"business_unit": "equities" 
+} 
+}, 
+"resource": { 
+"type": "PORTFOLIO", 
+"id": "pf_456", 
+"attributes": { 
+"owner": "usr_789", 
+"region": "APAC", 
+"classification": "CONFIDENTIAL" 
+} 
+}, 
+"action": "READ", 
+"context": { 
+"purpose": "portfolio_review", 
+"data_classification": "CONFIDENTIAL" 
+} 
+} 
+Decision response 
+{ 
+"decision": "ALLOW", 
+"reason": "User has portfolio_manager role and APAC region entitlement", "policy_version": "pol_v14", 
+"obligations": ["AUDIT_ACCESS", "WATERMARK_EXPORT"] 
+} 
+Acceptance criteria 
+Authorization decision latency: p95 < 25 ms from cache, p95 < 150 ms uncached. Every deny event is audited. 
+Policy changes are versioned and do not alter historical decisions. AI retrieval uses the same authorization service as the UI. 
+6.2 Security master service
+Responsibility: Maintain the golden instrument, issuer, identifier, classification, and corporate-action record. 
+Core entities 
+Instrument 
+InstrumentVersion 
+Issuer 
+SecurityIdentifier 
+Classification 
+CorporateAction 
+CorporateActionEntitlement 
+API examples 
+GET /instruments?identifier=AAPL&identifier_type=TICKER 
+GET /instruments/{instrumentId} 
+GET /instruments/{instrumentId}/versions 
+POST /instruments/{instrumentId}/corporate-actions 
+GET /corporate-actions?business_date=2026-12-04 
+POST /corporate-actions/{id}/process 
+Instrument response 
+{ 
+"instrument_id": "ins_9f2a", 
+"instrument_type": "EQUITY", 
+"name": "Apple Inc.", 
+"currency": "USD", 
+"identifiers": [ 
+{"type": "TICKER", "value": "AAPL"}, 
+{"type": "ISIN", "value": "US0378331005"}, 
+{"type": "CUSIP", "value": "037833100"} 
+], 
+"classification": { 
+"sector": "Information Technology", 
+"industry": "Technology Hardware", 
+"country_of_risk": "US" 
+}, 
+"active_version": 12, 
+"as_of_date": "2026-12-04", 
+"lineage": { 
+"source_dataset_version": "dsv_771", 
+"transformation_version": "trf_31" 
+} 
+} 
+Acceptance criteria 
+Identifier resolution supports ISIN, CUSIP, SEDOL, FIGI, ticker, and vendor ID. 
+Corporate-action changes create a new effective version and trigger affected-analytics recomputation. 
+No golden record can be published with missing mandatory reference fields. Every security page exposes source and lineage metadata. 
+6.3 Portfolio service
+Responsibility: Manage portfolios, accounts, positions, transactions, cash, benchmarks, and what-if portfolios. 
+Core APIs 
+GET /portfolios 
+GET /portfolios/{portfolioId} 
+GET /portfolios/{portfolioId}/holdings?as_of=2026-12-04 
+GET /portfolios/{portfolioId}/exposure?group_by=sector,country,currency POST /portfolios/{portfolioId}/what-if 
+POST /what-if/{whatIfId}/trades 
+GET /what-if/{whatIfId}/impact 
+POST /portfolios/{portfolioId}/rebalance-proposals 
+Exposure response 
+{ 
+"portfolio_id": "pf_456", 
+"as_of_date": "2026-12-04", 
+"base_currency": "USD", 
+"total_market_value": 125000000.00, 
+"groups": [ 
+{ 
+"dimension": "sector", 
+"value": "Information Technology", 
+"market_value": 38000000.00, 
+"weight": 0.304, 
+"benchmark_weight": 0.262, 
+"active_weight": 0.042 
+} 
+], 
+"data_quality": { 
+"status": "PASS", 
+"stale_records": 0, 
+"source_snapshot_id": "snap_882" 
+}, 
+"lineage": { 
+"dataset_version": "dsv_882", 
+"calculation_version": "calc_v7" 
+} 
+} 
+Acceptance criteria 
+What-if portfolios are isolated from production positions. 
+Exposure must support multi-level grouping and drill-down. 
+Currency conversion uses the selected FX rate type and business date. A failed data-quality gate prevents publication of affected analytics. 
+6.4 Market data service
+Responsibility: Ingest, normalize, cache, and serve quotes, OHLCV history, fundamentals, estimates, earnings, holders, insider activity, macro data, and ETF holdings. 
+Required data feeds 
+Feed 
+	MVP use
+	Ticker resolution 
+	Search and identifier normalization
+	Quotes 
+	Security pages, watchlists, alerts
+	OHLCV history 
+	Charting, performance, technical analysis
+	Company financials 
+	Fundamentals, valuation, peer comparison
+	Ratios 
+	Screening and comparative analysis
+	Estimates 
+	Consensus and revision monitoring
+	Earnings history 
+	Event analysis and post-earnings review
+	Earnings transcripts 
+	AI research synthesis
+	Institutional holders 
+	Ownership analysis
+	Insider transactions 
+	Governance and event signals
+	ETF holdings 
+	Look-through exposure
+	Macro history 
+	Macro dashboards and scenario context
+	
+
+
+
+API examples 
+GET /market-data/quotes?symbols=AAPL,MSFT 
+GET /market-data/ohlcv?symbol=AAPL&interval=1d&start=2024-01-01&end=2026-12-04 GET /market-data/financials?symbol=AAPL&statement=income 
+GET /market-data/estimates?symbol=AAPL 
+GET /market-data/earnings/history?symbol=AAPL 
+GET /market-data/earnings/transcript?symbol=AAPL&period=latest 
+GET /market-data/holders/institutional?symbol=AAPL 
+GET /market-data/insider-transactions?symbol=AAPL 
+GET /market-data/etf/holdings?symbol=QQQ 
+GET /macro/series?country=US&keyword=CPI 
+Quote response 
+{ 
+"symbol": "AAPL", 
+"instrument_id": "ins_9f2a", 
+"price": 241.38, 
+"currency": "USD", 
+"change": 1.24, 
+"change_percent": 0.0052, 
+"volume": 41238900, 
+"market_status": "OPEN", 
+"as_of": "2026-12-04T15:29:58Z", 
+"source": "finance_data_provider", 
+"license_basis": "INTERNAL_DISPLAY_ONLY", 
+"quality": { 
+"status": "VALID", 
+"latency_ms": 180 
+} 
+} 
+Acceptance criteria 
+Cached quote reads return in p95 < 300 ms. 
+Historical OHLCV queries return up to 10 years for supported instruments. Every market-data response includes source, timestamp, currency, and entitlement basis. Data outside a user’s license scope is never returned or embedded in AI context. 
+6.5 Risk and scenario service
+Responsibility: Calculate exposures, factor risk, stress scenarios, liquidity metrics, and risk results. 
+Core APIs 
+POST /risk/exposure 
+POST /risk/factor-analysis 
+POST /risk/scenarios 
+POST /risk/scenarios/{scenarioVersionId}/run 
+GET /risk/results/{resultId} 
+GET /risk/results?portfolio_id=pf_456&as_of=2026-12-04 
+POST /risk/liquidity 
+Scenario request 
+{ 
+"portfolio_ids": ["pf_456"], 
+"scenario_version_id": "scv_18", 
+"as_of_date": "2026-12-04", 
+"base_currency": "USD", 
+"horizon_days": 20, 
+"confidence_level": 0.99, 
+"include_proposed_portfolio": true 
+} 
+Scenario response 
+{ 
+"risk_result_id": "rr_552", 
+"portfolio_id": "pf_456", 
+"scenario_version_id": "scv_18", 
+"model_version_id": "rmv_7", 
+"as_of_date": "2026-12-04", 
+"metrics": [ 
+{"metric": "STRESS_PNL", "value": -4820000.00, "currency": "USD"}, {"metric": "VAR_99_20D", "value": 6150000.00, "currency": "USD"}, 
+{"metric": "TRACKING_ERROR", "value": 0.038, "unit": "ANNUALIZED"} ], 
+"top_contributors": [ 
+{"dimension": "factor", "value": "USD_RATES", "contribution": -1820000.00}, {"dimension": "sector", "value": "Information Technology", "contribution": -12500 ], 
+"assumptions": ["Full revaluation", "No intraday rebalancing", "Liquidation assumed "reproducible": true 
+} 
+Acceptance criteria 
+Identical inputs and model version produce identical results. 
+Every result includes model version, scenario version, assumptions, and data-quality status. 
+Scenario comparison supports current, historical, and proposed portfolios. A failed input validation blocks execution and returns a structured error.
+6.6 Performance and attribution service 
+Responsibility: Calculate portfolio returns, benchmark-relative performance, attribution, and contribution. 
+Core APIs 
+POST /performance/calculate 
+GET /performance?portfolio_id=pf_456&period=YTD 
+POST /attribution/calculate 
+GET /attribution?portfolio_id=pf_456&period=QTD&level=sector 
+Attribution response 
+{ 
+"portfolio_id": "pf_456", 
+"benchmark_id": "bm_12", 
+"period": {"start": "2026-10-01", "end": "2026-12-04"}, 
+"portfolio_return": 0.0842, 
+"benchmark_return": 0.0618, 
+"active_return": 0.0224, 
+"effects": [ 
+{"level": "sector", "value": "Information Technology", "allocation": 0.0061, "sel {"level": "currency", "value": "USD", "allocation": 0.0021, "selection": 0.0004, ], 
+"calculation_version": "attr_v5", 
+"reconciles": true 
+} 
+Acceptance criteria 
+Attribution effects reconcile to active return within a configurable tolerance. Results are available at security, sector, country, currency, and factor levels. Historical recalculations do not overwrite prior published results. 
+6.7 Compliance service
+Responsibility: Encode rules, evaluate pre-trade and periodic compliance, manage breaches, and support approvals. 
+Rule expression example 
+{ 
+"rule_code": "SECTOR_CONCENTRATION_MAX", 
+"severity": "BLOCK", 
+"scope": { 
+"portfolio_ids": ["pf_456"], 
+"asset_classes": ["EQUITY", "ETF"] 
+}, 
+"expression": { 
+"operator": "LESS_THAN_OR_EQUAL", 
+"metric": "SECTOR_WEIGHT", 
+"group_by": "GICS_SECTOR", 
+"threshold": 0.35, 
+"unit": "PERCENT" 
+}, 
+"effective_from": "2026-01-01", 
+"version": 4 
+} 
+Evaluation response 
+{ 
+"compliance_result_id": "cr_901", 
+"portfolio_id": "pf_456", 
+"rule_version_id": "crv_44", 
+"evaluation_type": "PRE_TRADE", 
+"status": "BLOCK", 
+"measured_value": 0.41, 
+"threshold_value": 0.35, 
+"breach": { 
+"breach_id": "br_233", 
+"severity": "CRITICAL", 
+"owner": "usr_331", 
+"status": "OPEN" 
+}, 
+"evidence": { 
+"input_snapshot": "snap_882", 
+"calculation_id": "calc_551", 
+"rule_version": "crv_44" 
+} 
+} 
+Acceptance criteria 
+BLOCK results prevent downstream order-intent submission without an approved exception. Every breach has an owner, due date, status, and immutable evidence pack. Rule changes create a new version; historical evaluations remain unchanged. 
+6.8 Research and document service
+Responsibility: Ingest documents, extract metadata, chunk content, generate embeddings, and provide permission-aware retrieval. 
+Document ingestion flow 
+flowchart LR 
+A["Source Document"] --> B["Ingestion Adapter"] 
+B --> C["Virus / Content Scan"] 
+C --> D["Metadata Extraction"] 
+D --> E["Text Extraction"] 
+E --> F["Chunking"] 
+F --> G["Embedding"] 
+G --> H["Vector Index"] 
+D --> I["Document Catalog"] 
+E --> J["Entity Linking"] 
+J --> I 
+I --> K["Entitlement Tags"] 
+H --> L["Permission-Aware Retrieval"] 
+API examples 
+POST /documents 
+GET /documents/{documentId} 
+GET /documents/search?q=apple+earnings+guidance 
+POST /research-artifacts 
+GET /research-artifacts/{artifactId} 
+POST /research-artifacts/{artifactId}/versions 
+Acceptance criteria 
+Documents are scanned, classified, entitlement-tagged, and versioned before retrieval. Chunk-level citations preserve document ID, page/section, timestamp, and source system. Retrieval filters by user entitlement before ranking. 
+Deleted documents are removed from retrieval within 15 minutes. 
+6.9 AI orchestration service
+Responsibility: Interpret user intent, retrieve entitled context, call tools, generate grounded responses, enforce approval gates, and log all interactions. 
+Request 
+{ 
+"conversation_id": "conv_881", 
+"message": "Explain the main drivers of active risk for Portfolio 456 versus its be "scope": { 
+"portfolio_ids": ["pf_456"], 
+"as_of_date": "2026-12-04" 
+}, 
+"response_preferences": { 
+"format": "EXECUTIVE_BRIEF", 
+"include_charts": true, 
+"max_sources": 10 
+} 
+} 
+Response 
+{ 
+"message_id": "msg_921", 
+"answer": "Active risk was primarily driven by overweight Information Technology an "citations": [ 
+{ 
+"type": "ANALYTICS", 
+"risk_result_id": "rr_552", 
+"locator": "factor_contribution.USD_RATES" 
+}, 
+{ 
+"type": "DOCUMENT", 
+"document_id": "doc_771", 
+"locator": "page_4", 
+"snippet": "Management raised full-year revenue guidance..." } 
+], 
+"confidence": 0.86, 
+"grounding_status": "GROUNDED", 
+"limitations": [ 
+"Factor model does not include private-market holdings.", "Scenario assumes no intraday rebalancing." 
+], 
+"model": { 
+"provider": "internal_model_gateway", 
+"model_name": "C&S-reasoner", 
+"model_version": "v3.2" 
+}, 
+"approval_required": false 
+} 
+High-impact action request 
+{ 
+"action": "CREATE_TRADE_INTENT", 
+"portfolio_id": "pf_456", 
+"payload": { 
+"instrument_id": "ins_9f2a", 
+"side": "BUY", 
+"quantity": 15000, 
+"limit_price": 240.50, 
+"currency": "USD" 
+}, 
+"risk_assessment": { 
+"impact": "HIGH", 
+"reason": "Financial transaction and portfolio-state change" } 
+} 
+Approval response 
+{ 
+"approval_id": "apr_672", 
+"status": "PENDING", 
+"required_approvers": ["portfolio_manager", "compliance_officer"], "evidence": { 
+"pre_trade_checks": "cr_901", 
+"scenario_result": "rr_552", 
+"entitlement_check": "pol_v14"
+}, 
+"expires_at": "2026-12-04T18:00:00Z" 
+} 
+Acceptance criteria 
+AI responses without sufficient grounding return INSUFFICIENT_EVIDENCE. Every AI response includes citations or an explicit insufficiency notice. High-impact actions cannot execute without approved HITL decisions. 
+Prompt, context, tool calls, output, feedback, and final action are logged. 
+6.10 Workflow service 
+Responsibility: Orchestrate durable multi-step workflows, including rebalancing, breach remediation, model approval, and data-exception resolution. 
+Rebalance workflow 
+stateDiagram-v2 
+[*] --> Draft 
+Draft --> ComplianceCheck 
+ComplianceCheck --> Blocked: Blocking breach 
+ComplianceCheck --> ReadyForApproval: Pass or warning 
+Blocked --> ExceptionRequested 
+ExceptionRequested --> Approved 
+ExceptionRequested --> Rejected 
+Approved --> ReadyForApproval 
+Rejected --> Draft 
+ReadyForApproval --> ApprovedByPM 
+ApprovedByPM --> ExportedToOMS 
+ExportedToOMS --> [*] 
+Acceptance criteria 
+Workflow state survives service restarts. 
+Approval timeout creates an escalation task. 
+Every state transition is audited. 
+A rejected workflow returns to the appropriate prior state with reason captured. 7. Data architecture 
+7.1 Data zones
+Zone 
+	Purpose 
+	Immutability 
+	Examples
+	Raw
+	Preserve source payload 
+exactly
+	Append-only
+	Vendor JSON, CSV, FIX-like 
+messages, API responses
+	
+
+
+
+Zone 
+	Purpose 
+	Immutability 
+	Examples
+	Curated
+	Validate, normalize, 
+deduplicate, enrich
+	Versioned
+	Normalized securities, prices, 
+positions
+	Gold
+	Approved operational and analytics source
+	Versioned, access 
+controlled
+	Golden security master, portfolio positions, benchmark
+	Derived 
+	Analytics outputs 
+	Reproducible
+	Risk, performance, attribution, 
+liquidity
+	Operational
+	Workflow and transaction state
+	Event-sourced
+	Orders intent, approvals, 
+exceptions, audit
+	
+
+
+
+7.2 Ingestion pipeline 
+flowchart LR 
+A["Source"] --> B["Connector"] 
+B --> C["Schema Validation"] 
+C --> D["Raw Zone"] 
+D --> E["Normalization"] 
+E --> F["Validation Rules"] 
+F --> G{"Quality Gate"} 
+G -->|Pass| H["Curated Zone"] 
+G -->|Fail| I["Exception Queue"] 
+H --> J["Golden Zone"] 
+J --> K["Derived Analytics"] 
+J --> L["Search / Vector Index"] 
+K --> M["Workspace / AI"] 
+I --> N["Data Steward"] 
+N -->|Corrected| E 
+7.3 Data contracts
+All ingestion contracts use versioned Avro or JSON Schema. 
+Price event 
+{ 
+"event_type": "PRICE_UPDATED", 
+"event_id": "evt_01J...", 
+"event_time": "2026-12-04T15:30:00Z", 
+"schema_version": "1.2.0", 
+"payload": { 
+"instrument_id": "ins_9f2a", 
+"price_type": "LAST", 
+"price": 241.38, 
+"currency": "USD", 
+"business_date": "2026-12-04", 
+"source_system": "finance_data_provider", 
+"source_event_id": "src_88231", 
+"quality": { 
+"status": "VALID", 
+"confidence": 0.99 
+} 
+} 
+} 
+Position snapshot event 
+{ 
+"event_type": "POSITION_SNAPSHOT_CREATED", 
+"event_id": "evt_01J...", 
+"event_time": "2026-12-04T06:00:00Z", 
+"schema_version": "1.1.0", 
+"payload": { 
+"portfolio_id": "pf_456", 
+"account_id": "acc_221", 
+"instrument_id": "ins_9f2a", 
+"as_of_date": "2026-12-04", 
+"quantity": 25000, 
+"quantity_sign": 1, 
+"cost_basis_local": 5100000.00, 
+"currency": "USD", 
+"source_snapshot_id": "snap_882" 
+} 
+} 
+7.4 Data-quality rules 
+Rule 
+	Example 
+	Action on failure
+	Completeness
+	Every active security has a valid currency and asset class
+	Quarantine record; create 
+exception
+	Freshness
+	Liquid equity price no older than 15 minutes during market hours
+	Mark stale; block dependent analytics
+	Referential 
+integrity
+	Position instrument ID exists in security master 
+	Quarantine record
+	Range 
+	Price > 0; quantity not null 
+	Reject record
+	Duplicate 
+	No duplicate transaction external reference 
+	Reject duplicate
+	Outlier 
+	Price move exceeds configured threshold 
+	Flag for review
+	Reconciliation 
+	Position sum equals lot sum 
+	Block publication
+	
+
+
+
+8. API standards 
+8.1 Conventions
+Use HTTPS/TLS 1.3 for all external traffic. 
+Use OAuth 2.0 access tokens or short-lived service JWTs. 
+Use ISO 8601 UTC timestamps. 
+Use ISO 4217 currency codes. 
+Use UUIDv7 or ULID for IDs. 
+Use cursor-based pagination for large result sets. 
+Use idempotency keys for all state-changing API calls. 
+8.2 Standard error format 
+{ 
+"error": { 
+"code": "ENTITLEMENT_DENIED", 
+"message": "User does not have access to portfolio pf_456.", 
+"correlation_id": "corr_01J...", 
+"policy_version": "pol_v14", 
+"details": [ 
+{ 
+"field": "portfolio_id", 
+"issue": "MISSING_ENTITLEMENT" 
+} 
+], 
+"documentation_url": "https://docs.C&S.example/errors/ENTITLEMENT_DENIED" } 
+} 
+8.3 Rate limits 
+API class 
+	Limit
+	Interactive workspace 
+	100 requests/minute/user
+	Market-data quotes 
+	Vendor-license dependent
+	AI copilot 
+	20 requests/minute/user
+	Batch analytics 
+	Queue-based, no fixed synchronous rate
+	Export 
+	10 exports/hour/user for large reports
+	
+
+
+
+9. Security specification 
+9.1 Authentication and authorization
+OIDC/SAML SSO with MFA. 
+Short-lived access tokens; refresh-token rotation. 
+RBAC for coarse roles; ABAC for portfolio, region, asset class, data source, and document entitlements. 
+Service-to-service authentication using mTLS or workload identity. 
+No long-lived embedded credentials in frontend code. 
+9.2 Data protection 
+Control 
+	Requirement
+	Encryption in transit 
+	TLS 1.3 for external; mTLS internally where supported
+	Encryption at rest 
+	AES-256 or equivalent; customer-managed keys where required
+	Secrets 
+	Central vault/KMS; no secrets in code or images
+	PII 
+	Minimize collection; tokenize or mask where feasible
+	Data residency 
+	Enforce region-specific storage and processing controls
+	Retention 
+	Configurable per data class and jurisdiction
+	Deletion 
+	Cryptographic erasure or verified deletion where required
+	
+
+
+
+9.3 Audit requirements 
+Every audit event includes: 
+Event ID and correlation ID. 
+Actor type and ID. 
+Event type, object type, object ID, and action. 
+Outcome and reason code. 
+Timestamp. 
+Before/after state where applicable. 
+IP address, user agent, and policy version. 
+Data classification and entitlement basis. 
+10. Observability
+Signal 
+	Requirement
+	Metrics 
+	Request rate, error rate, latency, queue depth, ingestion lag, data-quality failures
+	Logs 
+	Structured JSON logs with correlation ID, tenant ID, user ID, service, and severity
+	Traces 
+	Distributed tracing across gateway, services, data jobs, and AI tool calls
+	Alerts 
+	P0/P1 service errors, ingestion lag, data-quality failures, entitlement failures, approval timeouts
+	Dashboards 
+	Service health, ingestion health, analytics freshness, AI quality, user adoption
+	
+
+
+
+SLO examples 
+Service 
+	SLO
+	API gateway 
+	99.9% availability; p95 latency < 500 ms
+	Portfolio read APIs 
+	99.9% availability; p95 latency < 1 second
+	Market-data cache 
+	99.9% availability; p95 latency < 300 ms
+	
+
+
+
+Service 
+	SLO
+	Risk batch jobs 
+	99% successful completion within scheduled window
+	AI copilot 
+	99% successful completion; p95 response < 8 seconds
+	
+
+
+
+11. Deployment architecture
+flowchart TB 
+subgraph Internet["Internet"] 
+USER["Browser / Excel"] 
+end 
+subgraph Cloud["Cloud VPC"] 
+subgraph Edge["Edge Zone"] 
+CDN["CDN"] 
+WAF["WAF"] 
+GW["API Gateway"] 
+end 
+subgraph App["Application Zone"] 
+K8S["Kubernetes Cluster"] 
+WEB["Web / BFF"] 
+SVC["Domain Services"] 
+AI["AI Services"] 
+WF["Temporal"] 
+end 
+subgraph DataZone["Data Zone"] 
+KAFKA["Kafka / Redpanda"] 
+LAKE["Lakehouse"] 
+TS["Time-Series DB"] 
+SEARCH["Search / Vector"] 
+end 
+subgraph Restricted["Restricted Zone"] 
+AUDIT["Immutable Audit"] 
+KMS["KMS / HSM"] 
+VAULT["Secrets Vault"] 
+end 
+end 
+subgraph Vendor["Vendor Zone"] 
+MD["Market Data"] 
+CUSTODIAN["Custodian"] 
+end 
+USER --> CDN --> WAF --> GW --> WEB 
+WEB --> SVC 
+SVC --> KAFKA 
+SVC --> LAKE 
+SVC --> TS 
+SVC --> SEARCH 
+SVC --> AUDIT 
+SVC --> VAULT 
+MD --> KAFKA 
+CUSTODIAN --> KAFKA 
+12. Environments 
+Environment 
+	Purpose 
+	Data
+	Local 
+	Developer workstation 
+	Synthetic/sample data
+	Development 
+	Feature integration 
+	Masked or synthetic data
+	QA 
+	Functional and regression testing 
+	Masked production-like data
+	Staging 
+	Performance, security, and UAT 
+	Controlled production-like data
+	Production 
+	Live client usage 
+	Production data with full controls
+	
+
+
+
+13. Testing strategy 
+Test type 
+	Scope 
+	Tooling
+	Unit tests 
+	Business logic, calculations, policy rules 
+	Pytest, JUnit, Vitest
+	Contract tests 
+	API and event-schema compatibility 
+	Pact, OpenAPI, Avro compatibility
+	Integration tests 
+	Service-to-service and data pipelines 
+	Testcontainers, local Kafka
+	End-to-end tests 
+	User journeys 
+	Playwright
+	Data tests 
+	Completeness, reconciliation, freshness, lineage 
+	Great Expectations/dbt tests
+	Performance 
+tests
+	API, charting, batch risk, ingestion 
+	k6, Locust
+	Security tests 
+	IAM, injection, authorization, secrets 
+	SAST, DAST, dependency scanning
+	AI evaluation
+	Grounding, citation accuracy, refusal, permission leakage
+	Golden dataset and automated 
+evaluator
+	Chaos tests 
+	Service failure, queue lag, dependency outage 
+	Chaos tooling
+	
+
+
+
+AI evaluation golden set
+Each evaluation case must include: 
+User question. 
+Expected answer or decision. 
+Required source citations. 
+Permitted data scope. 
+Expected refusal behavior where evidence is insufficient. 
+Expected approval requirement for consequential actions. 
+14. Capacity and performance targets 
+Workload 
+	MVP target
+	Concurrent users 
+	1,000
+	Portfolios 
+	10,000
+	Positions 
+	50 million
+	Daily price records 
+	100 million
+	Daily document chunks 
+	1 million
+	Portfolio dashboard 
+	p95 < 1 second cached
+	Security page 
+	p95 < 2 seconds cached
+	Ad hoc stress test 
+	p95 < 60 seconds
+	AI response 
+	p95 < 8 seconds
+	Ingestion lag 
+	p95 < 5 minutes for batch feeds; < 1 second for streaming where supported
+	
+
+
+
+15. Failure and recovery 
+Failure 
+	Expected behavior
+	Market-data vendor 
+outage
+	Serve last known-good cached value with staleness indicator; block analytics requiring fresh data
+	Kafka unavailable 
+	Buffer locally where safe; reject non-durable writes; alert operations
+	Analytics job failure 
+	Mark results FAILED; retain prior published result; create incident
+	Database failover 
+	Automatic failover; no data loss beyond configured RPO
+	AI provider outage
+	Route to fallback model or return AI_UNAVAILABLE; never silently degrade grounding
+	Approval timeout 
+	Escalate task; do not auto-approve high-impact action
+	Entitlement-service 
+outage
+	Fail closed for sensitive reads and exports
+	
+
+
+
+16. Engineering acceptance criteria
+The MVP is considered technically complete when: 
+1. A user can authenticate through enterprise SSO and access only entitled portfolios and data. 
+2. Portfolio holdings, cash, prices, benchmarks, and corporate actions are ingested and versioned. 
+3. Every portfolio exposure, performance, risk, and compliance result exposes lineage and model/data versions. 
+4. A scenario can be rerun reproducibly with identical inputs and model version. 
+5. A compliance BLOCK prevents downstream trade-intent progression without an approved exception. 
+6. The AI copilot returns only permission-permitted context and includes citations or an explicit insufficiency message. 
+7. High-impact AI actions require recorded human approval. 
+8. Audit events capture authentication, access denial, data change, model run, approval, export, and AI interaction. 
+9. APIs meet the defined latency, availability, and error-rate SLOs under load testing. 10. Disaster-recovery and rollback procedures are tested and documented. 
+17. Traceability matrix 
+PRD requirement 
+	Technical specification
+	FR-101–107: Identity and 
+access
+	Identity and entitlement service; policy engine; audit service
+	FR-201–210: Portfolio 
+	Portfolio service; data platform; what-if service
+	FR-301–313: Market data 
+	Market data service; search; document service; vector index
+	FR-401–411: Risk 
+	Risk service; factor/scenario/liquidity engines; model registry
+	FR-501–507: Compliance 
+	Compliance service; workflow service; approval service
+	FR-601–611: AI 
+	AI orchestration; retrieval; model gateway; HITL workflow
+	FR-701–705: Reporting 
+	Export service; reporting templates; notification service
+	NFR-201–212
+	Platform observability, Kubernetes deployment, performance and security controls
+	
+
+
+
+18. Open technical decisions
+Decision 
+	Options 
+	Recommendation
+	Lakehouse 
+platform
+	Snowflake, Databricks, 
+BigQuery, Iceberg
+	Choose based on existing cloud and analytics stack
+	Time-series 
+engine
+	ClickHouse, QuestDB, 
+TimescaleDB, kdb+/q
+	Start with ClickHouse or TimescaleDB; reserve kdb+/q for extreme tick workloads
+	Vector store
+	pgvector, Qdrant, Weaviate, Pinecone
+	Start with pgvector for MVP simplicity; migrate if scale demands
+	Authorization 
+engine
+	OPA, Cedar, custom policy 
+service
+	Use OPA or Cedar-compatible policy engine
+	LLM deployment
+	Managed API, private 
+endpoint, self-hosted
+	Start with private endpoint or tenant-isolated managed API
+	Frontend grid 
+	AG Grid, TanStack Table 
+	Use AG Grid for enterprise-grade virtualized grids
+	
+
+
+
+Decision 
+	Options 
+	Recommendation
+	Workflow engine 
+	Temporal, Camunda 
+	Use Temporal for developer-centric durable workflows

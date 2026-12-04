@@ -1,0 +1,777 @@
+﻿C&S Maximum Viable Product — Architecture 
+The C&S MVP should be built as a cloud-native, API-first, event-driven investment intelligence platform with a governed data spine, modular domain services, reproducible analytics, and a permission-aware AI copilot. It starts with public equities, ETFs, cash, and benchmarks; integrates with existing OMS/EMS systems; and supports multi-tenant SaaS with optional single-tenant or client-VPC deployment. 
+This architecture uses domain-aligned microservices, an event-streaming backbone, a lakehouse-based governed data platform, and centralized security, lineage, and model 
+governance—patterns widely used in regulated financial platforms. 1. Architecture principles 
+[1] [2] [3] 
+
+
+Principle 
+	MVP implementation
+	Single golden record 
+	Raw source data, curated data, and golden data are separate and versioned
+	Provenance by default
+	Every analytics result links to source, business date, transformation, and model version
+	Event-driven integration
+	Market data, positions, corporate actions, compliance events, and approvals are published as versioned events
+	Policy at every boundary
+	Authorization is enforced at gateway, service, data, retrieval, export, and AI-tool boundaries
+	Human-controlled 
+autonomy
+	AI can research and recommend, but cannot execute consequential actions without approval
+	Reproducible analytics 
+	Identical inputs and model versions produce identical outputs
+	Vendor abstraction 
+	Market data, research, custodians, OMS, and model providers sit behind adapters
+	Secure by default
+	Least privilege, encryption, audit logging, and entitlement filtering are baseline controls
+	Modular delivery 
+	Services evolve independently behind versioned APIs and schemas
+	
+
+
+
+Investment platforms benefit from a governed data foundation that normalizes heterogeneous sources, validates accuracy, preserves golden-copy records, and maintains audit-ready lineage 
+for positions, pricing, and reference data. 
+[4] [5]
+2. MVP system context 
+flowchart LR 
+subgraph Users["Users"] 
+PM["Portfolio Manager"] 
+RA["Risk Analyst"] 
+RAN["Research Analyst"] 
+CO["Compliance Officer"] 
+ADMIN["Administrator"] 
+end 
+subgraph C&S["C&S MVP"] 
+WEB["Web Workspace"] 
+BFF["API Gateway / BFF"] 
+COPILOT["AI Copilot"] 
+SERVICES["Domain Services"] 
+DATA["Governed Data Platform"] 
+CONTROL["Control Plane"] 
+end 
+subgraph Sources["External Sources"] FIN["Finance Data APIs"] 
+FILES["Portfolio / Custodian Files"] NEWS["News / Filings"] 
+MACRO["Macro Data"] 
+end 
+subgraph Downstream["Downstream Systems"] OMS["Existing OMS / EMS"] 
+BI["BI / Reporting"] 
+NOTIFY["Email / Slack"] 
+end 
+Users --> WEB --> BFF 
+BFF --> SERVICES 
+BFF --> COPILOT 
+Sources --> DATA 
+DATA --> SERVICES 
+SERVICES --> OMS 
+SERVICES --> BI 
+SERVICES --> NOTIFY 
+CONTROL --> BFF 
+CONTROL --> SERVICES 
+CONTROL --> COPILOT 
+3. High-level architecture
+flowchart TB 
+subgraph Experience["Experience Layer"] UI["React Web Workspace"] 
+BFF["GraphQL BFF / REST Gateway"] 
+EXPORT["Export Service"] 
+NOTIFY["Notification Service"] 
+end 
+subgraph Domain["Domain Services"] PORT["Portfolio Service"] 
+SEC["Security Master Service"] MD["Market Data Service"] 
+RISK["Risk & Scenario Service"] PERF["Performance & Attribution"] COMP["Compliance & Limits"] 
+RES["Research & Documents"] 
+AI["AI Orchestration Service"] WF["Workflow Service"] 
+DQ["Data Quality Service"] 
+end 
+subgraph Compute["Analytics Compute"] FACTOR["Factor Engine"] 
+SCENARIO["Scenario Engine"] 
+ATTR["Attribution Engine"] 
+LIQ["Liquidity Engine"] 
+EMBED["Embedding Service"] 
+end 
+subgraph DataLayer["Data Layer"] RAW["Raw Zone"] 
+CURATED["Curated Zone"] 
+GOLD["Gold Zone"] 
+TSDB["Time-Series Store"] 
+VECDB["Vector Store"] 
+GRAPHDB["Lineage / Graph Store"] QUEUE["Kafka / Redpanda"] 
+end 
+subgraph Control["Control Plane"] IAM["Identity & Entitlements"] AUDIT["Audit Service"] 
+CATALOG["Data Catalog"] 
+REGISTRY["Model Registry"] 
+OBS["Observability"] 
+SECRETS["Secrets / KMS"] 
+end 
+UI --> BFF 
+BFF --> Domain 
+BFF --> Compute 
+COPILOT --> AI 
+AI --> VECDB 
+AI --> Domain 
+Domain --> QUEUE 
+QUEUE --> DataLayer 
+DataLayer --> Compute 
+Compute --> DataLayer 
+Control --> Experience 
+Control --> Domain 
+Control --> DataLayer
+4. Layer responsibilities 
+Layer 
+	Responsibility 
+	MVP components
+	Experience 
+layer
+	User interface, API aggregation, 
+export, notifications
+	React workspace, BFF, export service, notification service
+	Domain layer
+	Own business capabilities and 
+workflows
+	Portfolio, security master, market data, risk, performance, compliance, research, AI, workflow
+	Analytics 
+layer
+	Perform reproducible calculations
+	Factor, scenario, attribution, liquidity, embedding engines
+	Data layer
+	Ingest, validate, version, store, and serve data
+	Raw/curated/gold zones, time-series store, vector store, lineage graph, event queue
+	Control plane
+	Enforce security, governance, lineage, observability, and model control
+	IAM, audit, catalog, model registry, observability, secrets
+	
+
+
+
+5. Domain service decomposition
+flowchart TB 
+subgraph InvestmentDomain["Investment Domain"] 
+SM["Security Master"] 
+PORT["Portfolio & Positions"] 
+BENCH["Benchmark Service"] 
+CASH["Cash & Corporate Actions"] 
+end 
+subgraph RiskDomain["Risk Domain"] 
+EXP["Exposure Service"] 
+FACT["Factor Service"] 
+SCEN["Scenario Service"] 
+LIQ["Liquidity Service"] 
+ATTR["Attribution Service"] 
+end 
+subgraph MarketDomain["Market Intelligence Domain"] 
+SEARCH["Search Service"] 
+CHART["Charting Service"] 
+SCREEN["Screener Service"] 
+ALERT["Alert Service"] 
+DOC["Document Service"] 
+end 
+subgraph TradeDomain["Trade Governance Domain"] 
+INTENT["Trade Intent"] 
+PTC["Pre-Trade Compliance"] 
+EXPORT["OMS Export Adapter"] 
+end 
+subgraph AIDomain["AI Domain"] 
+ORCH["Copilot Orchestrator"] 
+RETRIEVE["Permission-Aware Retrieval"] 
+TOOL["Typed Tool Registry"] 
+EVAL["Evaluation & Feedback"] 
+end 
+SM --> PORT 
+PORT --> EXP 
+EXP --> FACT 
+FACT --> SCEN 
+PORT --> ATTR 
+PORT --> LIQ 
+SEARCH --> DOC 
+DOC --> RETRIEVE 
+RETRIEVE --> ORCH 
+ORCH --> TOOL 
+TOOL --> PORT 
+TOOL --> SCEN 
+TOOL --> PTC 
+INTENT --> PTC 
+PTC --> EXPORT 
+Service boundaries 
+Service 
+	Owns 
+	Does not own
+	Security 
+master
+	Instruments, issuers, identifiers, classifications, corporate actions
+	Portfolio positions or prices
+	Portfolio 
+	Portfolios, accounts, positions, cash, what-if portfolios
+	Market prices or risk 
+calculations
+	Market data 
+	Quotes, OHLCV, fundamentals, estimates, macro data
+	Portfolio holdings or risk 
+models
+	Risk 
+	Factor risk, scenarios, liquidity, risk results
+	Compliance rules or order 
+execution
+	Performance 
+	Returns, attribution, benchmark comparison 
+	Position truth or market data
+	Compliance 
+	Rules, limits, breaches, exceptions, approvals 
+	Portfolio construction
+	Research 
+	Documents, search, embeddings, research artifacts 
+	Portfolio analytics
+	AI 
+orchestration
+	Copilot, retrieval, tool calls, HITL approvals 
+	Business data ownership
+	Workflow 
+	Durable workflows, tasks, approvals, escalations 
+	Domain business logic
+	Data quality 
+	Validation, exceptions, lineage, stewardship 
+	Business decision-making
+	
+
+
+
+6. Data architecture
+6.1 Data zones 
+Zone 
+	Purpose 
+	Immutability 
+	Examples
+	Raw 
+	Preserve exact source payload 
+	Append-only
+	Vendor JSON, CSV, API response, file upload
+	Curated
+	Validate, normalize, 
+deduplicate, enrich
+	Versioned
+	Normalized securities, prices, positions
+	Gold
+	Approved operational and 
+analytics source
+	Versioned, access 
+controlled
+	Golden security master, 
+positions, benchmarks
+	Derived 
+	Analytics outputs 
+	Reproducible
+	Risk, performance, attribution, liquidity
+	Operational
+	Workflow and transaction 
+state
+	Event-sourced
+	Trade intent, approvals, 
+exceptions, audit
+	
+
+
+
+6.2 Ingestion pipeline 
+flowchart LR 
+A["Source"] --> B["Connector"] 
+B --> C["Schema Validation"] 
+C --> D["Raw Zone"] 
+D --> E["Normalization"] 
+E --> F["Validation Rules"] 
+F --> G{"Quality Gate"} 
+G -->|Pass| H["Curated Zone"] 
+G -->|Fail| I["Exception Queue"] 
+H --> J["Golden Zone"] 
+J --> K["Derived Analytics"] 
+J --> L["Search / Vector Index"] 
+K --> M["Workspace / AI"] 
+I --> N["Data Steward"] 
+N -->|Corrected| E 
+6.3 Data stores
+Store 
+	Data 
+	Recommended technology
+	Operational 
+database
+	Portfolios, accounts, positions, workflows, compliance, approvals
+	PostgreSQL
+	Lakehouse
+	Raw, curated, gold, historical analytics, 
+research
+	Iceberg/Delta on object storage
+	Time-series store 
+	Prices, OHLCV, macro series, risk time series 
+	ClickHouse, TimescaleDB, or QuestDB
+	Search index 
+	Securities, issuers, documents, research, filings 
+	OpenSearch
+	Vector store 
+	Document and research embeddings 
+	pgvector, Qdrant, or Weaviate
+	Graph store 
+	Entity relationships and lineage
+	Neo4j or relational lineage tables plus graph index
+	
+
+
+
+Store 
+	Data 
+	Recommended technology
+	Event backbone 
+	Domain and integration events 
+	Kafka or Redpanda
+	Cache
+	Entitlements, reference data, quotes, query results
+	Redis
+	
+
+
+
+7. Event-driven architecture 
+7.1 Event topics 
+Topic 
+	Producer 
+	Consumers
+	market.price.updated 
+	Market-data ingestion 
+	Portfolio, risk, alert, AI
+	market.reference.updated
+	Security-master 
+ingestion
+	Portfolio, compliance, search
+	portfolio.position.snapshot.created 
+	Portfolio ingestion
+	Risk, performance, 
+compliance, AI
+	portfolio.transaction.created 
+	Portfolio ingestion
+	Portfolio, compliance, 
+performance
+	corporate.action.processed
+	Corporate-action 
+processor
+	Portfolio, risk, performance
+	risk.result.published 
+	Risk engine 
+	Workspace, AI, alerting
+	compliance.breach.detected 
+	Compliance engine 
+	Workflow, notification, AI
+	workflow.task.created 
+	Workflow engine 
+	Notification, UI
+	approval.decision.recorded 
+	Approval service 
+	Workflow, audit, AI
+	document.indexed 
+	Document ingestion 
+	Search, vector retrieval, AI
+	ai.interaction.completed 
+	AI orchestration 
+	Audit, evaluation, feedback
+	
+
+
+
+7.2 Event contract standards
+Every event must include: 
+{ 
+"event_id": "evt_01J...", 
+"event_type": "market.price.updated", 
+"event_version": "1.2.0", 
+"occurred_at": "2026-12-04T15:30:00Z", 
+"tenant_id": "ten_123", 
+"correlation_id": "corr_01J...", 
+"producer": "market-data-service", 
+"schema_id": "price-updated-v1.2", 
+"payload": {}, 
+"lineage": { 
+"source_dataset_version_id": "dsv_882", 
+"transformation_version_id": "trf_31" 
+} 
+} 
+7.3 Event guarantees 
+Events are immutable and append-only. 
+Events use versioned schemas. 
+Consumers must be idempotent. 
+Failed events enter a dead-letter queue with replay capability. 
+Every material event carries tenant, correlation, and lineage metadata. Event retention supports replay and audit reconstruction. 
+8. Portfolio intelligence flow 
+flowchart LR 
+A["Custodian / Portfolio File"] --> B["Ingestion Connector"] FIN["Finance Data APIs"] --> B 
+B --> C["Raw Zone"] 
+C --> D["Validation & Normalization"] 
+D --> E["Golden Data"] 
+E --> F["Portfolio Service"] 
+F --> G["Exposure & Performance"] 
+F --> H["Risk & Scenario"] 
+F --> I["Compliance & Limits"] 
+G --> J["Portfolio Dashboard"] 
+H --> J 
+I --> J 
+J --> K["AI Copilot"] 
+K --> L["Cited Analysis / Report"] 
+Example: Morning portfolio review
+1. Custodian file and market-data feed arrive. 
+2. Ingestion validates and publishes position and price events. 
+3. Portfolio service creates a point-in-time portfolio snapshot. 
+4. Risk, performance, and compliance services compute results. 5. Workspace displays P&L, benchmark deviation, exposure, risk, and limit status. 6. Copilot retrieves entitled context and generates a cited narrative. 7. User saves or exports the analysis; audit event is recorded. 
+9. AI copilot architecture 
+flowchart TB 
+U["User Prompt"] --> P["Prompt Guard<br/>Injection / PII / policy checks"] P --> O["Copilot Orchestrator"] 
+O --> R["Permission-Aware Retriever"] 
+R --> V["Vector Index"] 
+R --> G["Graph / Metadata"] 
+R --> D["Document Store"] 
+O --> T["Typed Tools"] 
+T --> P1["Portfolio API"] 
+T --> P2["Risk API"] 
+T --> P3["Compliance API"] 
+T --> P4["Research API"] 
+O --> M["Model Gateway"] 
+M --> M1["Managed LLM"] 
+M --> M2["Self-Hosted LLM"] 
+O --> A["Answer Assembly<br/>citations + confidence + limitations"] A --> H{"Risk Gate"} 
+H -->|Low impact| X["Respond"] 
+H -->|High impact| Y["Human Approval Workflow"] 
+Y --> Z["Approved Action / Rejection"] 
+X --> L["AI Audit Log"] 
+Y --> L 
+AI control requirements 
+Retrieval is permission-filtered before ranking or generation. 
+Every answer includes citations or returns INSUFFICIENT_EVIDENCE. 
+Model, prompt template, retrieved context, and tool calls are versioned. High-impact actions require explicit human approval. 
+Client data is not used for model training by default. 
+Tenant-specific model routing supports managed, regional, or self-hosted models. Governance, lineage, transparency, and reproducibility should be treated as architectural 
+[6] 
+requirements for AI in investment workflows, not optional features. 10. Security architecture
+flowchart TB 
+subgraph Identity["Identity & Access"] 
+IDP["Enterprise IdP"] 
+MFA["MFA"] 
+RBAC["RBAC"] 
+ABAC["ABAC / Entitlements"] 
+end 
+subgraph Runtime["Runtime Protection"] 
+WAF["WAF / API Protection"] 
+MTLS["mTLS Service Mesh"] 
+NET["Network Segmentation"] 
+SCAN["SAST / DAST / Dependency Scan"] 
+end 
+subgraph DataControl["Data Controls"] 
+CLASS["Classification"] 
+MASK["Masking / Tokenization"] 
+ENCRYPT["Encryption / KMS"] 
+RES["Residency Controls"] 
+end 
+subgraph Governance["Governance"] 
+CATALOG["Data Catalog"] 
+LINEAGE["Lineage"] 
+QUALITY["Quality Rules"] 
+AUDIT["Audit Log"] 
+MODEL["Model Registry"] 
+APPROVAL["Approval Workflow"] 
+end 
+IDP --> MFA --> RBAC --> ABAC 
+ABAC --> WAF 
+WAF --> MTLS --> NET 
+CLASS --> MASK --> ENCRYPT --> RES 
+CATALOG --> LINEAGE --> QUALITY 
+MODEL --> APPROVAL --> AUDIT 
+Security controls 
+Control 
+	MVP requirement
+	Authentication 
+	OIDC/SAML SSO and MFA
+	Authorization 
+	RBAC plus ABAC for portfolio, region, asset class, data source, and document access
+	Transport security 
+	TLS 1.3 externally; mTLS internally where supported
+	Data encryption 
+	AES-256 at rest; customer-managed keys where required
+	Secrets 
+	Central vault/KMS; no secrets in code or images
+	Audit 
+	Immutable event log for material actions
+	Data residency 
+	Region-aware storage and processing controls
+	AI retrieval 
+	Permission-aware filtering before generation
+	Export 
+	Entitlement-aware watermarking and audit logging
+	
+
+
+
+11. Deployment architecture
+flowchart TB 
+subgraph Client["Client Environment"] 
+BROWSER["Browser"] 
+EXCEL["Excel"] 
+end 
+subgraph Cloud["Cloud / VPC"] 
+subgraph Edge["Edge Zone"] 
+CDN["CDN"] 
+WAF["WAF"] 
+GW["API Gateway"] 
+end 
+subgraph AppZone["Application Zone"] WEBAPP["Web / BFF"] 
+SVC["Domain Microservices"] 
+AI["AI Services"] 
+WORKFLOW["Temporal"] 
+end 
+subgraph DataZone["Data Zone"] 
+STREAM["Kafka / Redpanda"] 
+LAKE["Lakehouse"] 
+TS["Time-Series DB"] 
+SEARCH["Search / Vector"] 
+end 
+subgraph Restricted["Restricted Zone"] AUDIT["Immutable Audit"] 
+KMS["KMS / HSM"] 
+VAULT["Secrets Vault"] 
+end 
+end 
+subgraph Vendor["Vendor / Partner Zone"] MD["Market Data"] 
+CUSTODIAN["Custodian"] 
+OMS["Existing OMS"] 
+end 
+BROWSER --> CDN --> WAF --> GW --> WEBAPP EXCEL --> GW 
+WEBAPP --> SVC 
+SVC --> STREAM 
+SVC --> LAKE 
+SVC --> TS 
+SVC --> SEARCH 
+SVC --> OMS 
+CUSTODIAN --> STREAM 
+MD --> STREAM 
+SVC --> VAULT 
+OMS --> AUDIT 
+12. Multi-tenant deployment
+flowchart TB 
+subgraph Shared["Shared Control Plane"] IAM["Identity"] 
+BILLING["Billing"] 
+OBS["Observability"] 
+POLICY["Policy Engine"] 
+REGISTRY["Model Registry"] 
+end 
+subgraph TenantA["Tenant A - Standard SaaS"] 
+DBA["Logical Tenant Data"] 
+COMPUTEA["Shared Compute"] 
+MODELA["Shared Model Gateway"] 
+end 
+subgraph TenantB["Tenant B - Premium Isolation"] 
+DBB["Dedicated Data"] 
+COMPUTEB["Dedicated Compute"] 
+MODELB["Dedicated Model Endpoint"] 
+end 
+subgraph TenantC["Tenant C - Client VPC"] 
+DBC["Client-VPC Data"] 
+COMPUTEC["Client-VPC Compute"] 
+MODELC["Self-Hosted Model"] 
+end 
+Shared --> TenantA 
+Shared --> TenantB 
+Shared --> TenantC 
+Deployment tier 
+	Data isolation 
+	Compute 
+	AI model
+	Standard SaaS 
+	Logical tenant isolation 
+	Shared 
+	Shared managed model
+	Premium 
+isolation
+	Dedicated schema/database and keys
+	Dedicated 
+namespace
+	Dedicated endpoint
+	Client VPC 
+	Client-controlled data boundary 
+	Client VPC
+	Self-hosted or private 
+endpoint
+	
+
+
+
+13. Technology stack
+Layer 
+	Recommended starting stack
+	Frontend 
+	React + TypeScript, design system, AG Grid, Recharts/Plotly
+	API 
+	GraphQL BFF; REST/gRPC domain APIs
+	Backend 
+	Python FastAPI for analytics/AI; Java Spring Boot or Go for core services
+	Events 
+	Kafka or Redpanda with Avro/Protobuf schema registry
+	Workflow 
+	Temporal
+	Lakehouse 
+	Iceberg or Delta Lake on object storage
+	Warehouse 
+	Snowflake, Databricks SQL, BigQuery, or Trino
+	Time series 
+	ClickHouse, TimescaleDB, or QuestDB
+	Search 
+	OpenSearch
+	
+
+
+
+Layer 
+	Recommended starting stack
+	Vector search 
+	pgvector, Qdrant, or Weaviate
+	Identity 
+	Entra ID, Okta, or Keycloak
+	Authorization 
+	OPA or Cedar-compatible policy engine
+	Observability 
+	OpenTelemetry, Prometheus, Grafana, Loki
+	Deployment 
+	Kubernetes, Docker, Terraform, Argo CD
+	
+
+
+
+Event streams, data lakes, governance, and lineage are common foundational components in enterprise financial reference architectures.[3] [4] 
+14. Capacity targets 
+Workload 
+	MVP target
+	Concurrent users 
+	1,000
+	Portfolios 
+	10,000
+	Positions 
+	50 million
+	Daily price records 
+	100 million
+	Daily document chunks 
+	1 million
+	Portfolio dashboard 
+	p95 < 1 second cached
+	Security page 
+	p95 < 2 seconds cached
+	Ad hoc stress test 
+	p95 < 60 seconds
+	AI response 
+	p95 < 8 seconds
+	Batch ingestion lag 
+	p95 < 5 minutes
+	Streaming quote latency 
+	p95 < 250 ms where licensed
+	
+
+
+
+15. Failure and degradation
+Failure 
+	Expected behavior
+	Market-data vendor 
+outage
+	Serve last known-good cached value with staleness indicator; block analytics requiring fresh data
+	Kafka unavailable 
+	Buffer locally where safe; reject non-durable writes; alert operations
+	Analytics job failure 
+	Mark result FAILED; retain prior published result; create incident
+	Database failover 
+	Automatic failover within configured RPO/RTO
+	AI provider outage
+	Route to fallback model or return AI_UNAVAILABLE; never silently degrade grounding
+	Approval timeout 
+	Escalate task; never auto-approve high-impact action
+	
+
+
+
+Failure 
+	Expected behavior
+	Entitlement-service 
+outage
+	Fail closed for sensitive reads and exports
+	
+
+
+
+16. MVP build 
+ — Platform foundation 
+Cloud landing zone, Kubernetes, CI/CD, SSO/RBAC/ABAC, 
+audit service, secrets, observability, event backbone 
+— Data spine 
+Security master, ingestion connectors, raw/curated/gold zones, 
+data quality, lineage, exception workflow 
+— Portfolio intelligence 
+Portfolio, positions, cash, benchmarks, exposure, 
+performance, attribution, what-if portfolios 
+— Risk and compliance 
+Factor risk, scenarios, liquidity, limits, breaches, 
+model registry, approval workflow 
+— Market intelligence 
+Search, security pages, screeners, charts, watchlists, 
+alerts, research artifacts, document retrieval 
+— AI copilot 
+Permission-aware RAG, model gateway, citations, 
+HITL approvals, evaluation suite, report drafting 
+— Integration and GA 
+OMS trade-intent export, Excel add-in, APIs, 
+performance/security testing, DR, GA readiness 
+17. Architecture decision record
+Decision 
+	Recommendation 
+	Rationale
+	Deployment 
+model
+	Multi-tenant SaaS with optional single tenant/VPC
+	Fastest launch; enterprise isolation available later
+	Initial asset 
+classes
+	Public equities, ETFs, cash 
+	Fastest credible MVP; fixed income follows
+	OMS approach 
+	Integrate/export trade intents
+	Avoids execution and settlement complexity in MVP
+	Data 
+architecture
+	Lakehouse plus operational database and time-series store
+	Separates transactional truth, analytics, and high-volume market data
+	Integration 
+pattern
+	Event-driven with versioned schemas
+	Enables replay, audit, decoupling, and 
+scalability
+	
+
+
+
+Decision 
+	Recommendation 
+	Rationale
+	AI approach
+	Permission-aware RAG with model 
+gateway
+	Prevents data leakage and supports model portability
+	Authorization 
+	RBAC plus ABAC
+	Supports enterprise roles and fine-grained data entitlements
+	Workflow 
+	Temporal
+	Durable approvals, retries, and long-running workflows
+	Private markets 
+	Deferred 
+	Avoids slowing the public-markets MVP
+	
+
+
+
+18. MVP acceptance criteria
+The MVP architecture is complete when: 
+1. A user can authenticate through enterprise SSO and access only entitled portfolios and data. 
+2. External portfolio, market, research, and macro data are ingested through versioned connectors. 
+3. Raw, curated, gold, and derived data zones are separated and lineage-linked. 
+4. Portfolio holdings, cash, benchmarks, exposure, performance, and what-if portfolios are available. 
+5. Factor risk, stress scenarios, liquidity, and compliance limits produce reproducible results. 
+6. Every risk and compliance result exposes model version, data version, assumptions, and lineage. 
+7. A compliance BLOCK prevents downstream trade-intent progression without approval. 8. The AI copilot retrieves only permission-permitted context and produces cited answers. 9. High-impact AI actions require recorded human approval. 
+10. The platform supports multi-tenant SaaS and can be deployed in a client VPC without a core redesign. 
+⁂
