@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   Flag,
   Lock,
+  Mic,
+  MicOff,
   Send,
   ShieldCheck,
   ThumbsUp,
@@ -16,7 +18,12 @@ import { WorkspaceData, WorkspaceTab } from '../types/workspace';
 interface CopilotViewProps {
   data: WorkspaceData;
   selectedPortfolioId: string;
-  onAskCopilot: (payload: { message: string; portfolioId?: string }) => Promise<CopilotResponse>;
+  onAskCopilot: (payload: {
+    message: string;
+    portfolioId?: string;
+    modelTier?: CopilotResponse['modelTier'];
+    residencyRegion?: string;
+  }) => Promise<CopilotResponse>;
   onSubmitFeedback: (
     messageId: string,
     rating: 'HELPFUL' | 'FLAGGED',
@@ -56,12 +63,69 @@ export const CopilotView: React.FC<CopilotViewProps> = ({
   onNavigateTab,
 }) => {
   const [scopeId, setScopeId] = useState<string>(selectedPortfolioId || '');
+  const [modelTier, setModelTier] = useState<NonNullable<CopilotResponse['modelTier']>>('STANDARD_SAAS');
+  const [residencyRegion, setResidencyRegion] = useState<string>('us-central1');
+  const [listening, setListening] = useState(false);
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const [prompt, setPrompt] = useState('');
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [loading, setLoading] = useState(false);
   const [feedbackGiven, setFeedbackGiven] = useState<Record<string, 'HELPFUL' | 'FLAGGED'>>({});
   const [savedArtifacts, setSavedArtifacts] = useState<Record<string, boolean>>({});
   const [actionMsg, setActionMsg] = useState<string | null>(null);
+
+  const handleVoiceInput = () => {
+    setVoiceNotice(null);
+    const w = window as unknown as {
+      SpeechRecognition?: new () => {
+        lang: string;
+        interimResults: boolean;
+        maxAlternatives: number;
+        onresult: (ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
+        onerror: () => void;
+        onend: () => void;
+        start: () => void;
+      };
+      webkitSpeechRecognition?: new () => {
+        lang: string;
+        interimResults: boolean;
+        maxAlternatives: number;
+        onresult: (ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
+        onerror: () => void;
+        onend: () => void;
+        start: () => void;
+      };
+    };
+    const Recognition = w.SpeechRecognition || w.webkitSpeechRecognition;
+    if (!Recognition) {
+      setVoiceNotice(
+        'Browser SpeechRecognition API is unavailable in this environment. Type or paste your institutional query below.'
+      );
+      return;
+    }
+    try {
+      const rec = new Recognition();
+      rec.lang = 'en-US';
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      setListening(true);
+      rec.onresult = (ev) => {
+        const transcript = ev.results?.[0]?.[0]?.transcript;
+        if (transcript) {
+          setPrompt((prev) => (prev ? `${prev} ${transcript}` : transcript));
+        }
+      };
+      rec.onerror = () => {
+        setListening(false);
+        setVoiceNotice('Voice capture did not receive microphone audio. Type your query directly.');
+      };
+      rec.onend = () => setListening(false);
+      rec.start();
+    } catch {
+      setListening(false);
+      setVoiceNotice('Unable to initialize microphone capture in this preview context.');
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -76,7 +140,12 @@ export const CopilotView: React.FC<CopilotViewProps> = ({
     setActionMsg(null);
 
     try {
-      const res = await onAskCopilot({ message: q, portfolioId: scopeId || undefined });
+      const res = await onAskCopilot({
+        message: q,
+        portfolioId: scopeId || undefined,
+        modelTier,
+        residencyRegion,
+      });
       setTurns((prev) =>
         prev.map((t) => (t.id === turnId ? { ...t, response: res } : t))
       );
@@ -102,7 +171,7 @@ export const CopilotView: React.FC<CopilotViewProps> = ({
 
   const handleSaveArtifact = async (turn: ChatTurn) => {
     if (!turn.response) return;
-    const symbolMatch = turn.question.match(/\b(AAPL|NVDA|MSFT|TSM|JPM|LLY|BRK\.B|ASML)\b/i);
+    const symbolMatch = turn.question.match(/\b(AAPL|NVDA|MSFT|TSM|JPM|LLY|BRK\.B|ASML|US10Y|IGCORP29|SPX|GLD|BTC-USD)\b/i);
     const symbol =
       turn.response.proposedAction?.symbol ||
       (symbolMatch ? symbolMatch[1].toUpperCase() : 'AAPL');
@@ -155,6 +224,39 @@ export const CopilotView: React.FC<CopilotViewProps> = ({
                 </option>
               ))}
             </select>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-3">
+            <div>
+              <label htmlFor="copilot-tier" className="block text-[11px] font-medium text-slate-500 mb-1">
+                Model Gateway Tier
+              </label>
+              <select
+                id="copilot-tier"
+                value={modelTier}
+                onChange={(e) => setModelTier(e.target.value as NonNullable<CopilotResponse['modelTier']>)}
+                className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded bg-white font-mono"
+              >
+                <option value="STANDARD_SAAS">STANDARD_SAAS (Multi-Tenant TLS)</option>
+                <option value="RESIDENCY_VPC">RESIDENCY_VPC (Dedicated Endpoint)</option>
+                <option value="SELF_HOSTED">SELF_HOSTED (Private enclave)</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="copilot-region" className="block text-[11px] font-medium text-slate-500 mb-1">
+                Inference Data Residency
+              </label>
+              <select
+                id="copilot-region"
+                value={residencyRegion}
+                onChange={(e) => setResidencyRegion(e.target.value)}
+                className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded bg-white font-mono"
+              >
+                <option value="us-central1">us-central1 (US Institutional)</option>
+                <option value="europe-west3">europe-west3 (Frankfurt EU)</option>
+                <option value="asia-southeast1">asia-southeast1 (Singapore APAC)</option>
+              </select>
+            </div>
           </div>
 
           <div className="pt-2 border-t border-slate-100 text-[11px] text-slate-600 space-y-1.5">
@@ -258,7 +360,9 @@ export const CopilotView: React.FC<CopilotViewProps> = ({
                       {turn.response.groundingStatus} · Confidence {(turn.response.confidence * 100).toFixed(0)}%
                     </span>
                     <span className="text-slate-500">
-                      {turn.response.modelVersion} · {turn.response.messageId}
+                      {turn.response.modelVersion}
+                      {turn.response.modelTier ? ` · ${turn.response.modelTier}` : ''}
+                      {turn.response.residencyRegion ? ` (${turn.response.residencyRegion})` : ''} · {turn.response.messageId}
                     </span>
                   </div>
 
@@ -304,6 +408,31 @@ export const CopilotView: React.FC<CopilotViewProps> = ({
                           : {c.snippet}
                         </div>
                       ))}
+                    </div>
+                  )}
+
+                  {turn.response.toolCalls && turn.response.toolCalls.length > 0 && (
+                    <div className="bg-slate-50 border border-slate-200 rounded p-3 space-y-1.5">
+                      <div className="text-[11px] font-semibold text-slate-700">
+                        Gateway & Entitlement Tool Trace ({turn.response.toolCalls.length})
+                      </div>
+                      <div className="space-y-1">
+                        {turn.response.toolCalls.map((tc, i) => (
+                          <div key={i} className="text-[11px] flex items-start justify-between gap-2">
+                            <div>
+                              <span className="font-mono font-semibold text-slate-800">{tc.tool}</span>
+                              <span className="text-slate-600 ml-2">{tc.argsSummary}</span>
+                            </div>
+                            <span
+                              className={`font-mono font-semibold shrink-0 ${
+                                tc.status === 'BLOCKED' ? 'text-red-700' : 'text-emerald-700'
+                              }`}
+                            >
+                              {tc.status}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   )}
 
@@ -372,7 +501,26 @@ export const CopilotView: React.FC<CopilotViewProps> = ({
           )}
         </div>
 
+        {voiceNotice && (
+          <div role="status" className="mx-4 mb-2 px-3 py-2 text-[11px] bg-amber-50 border border-amber-200 text-amber-900 rounded">
+            {voiceNotice}
+          </div>
+        )}
+
         <form onSubmit={handleSubmit} className="p-4 border-t border-slate-200 flex gap-2">
+          <button
+            type="button"
+            onClick={handleVoiceInput}
+            aria-label="Voice prompt input"
+            title="Dictate query via browser voice input"
+            className={`px-2.5 py-2 text-xs border rounded-md inline-flex items-center justify-center shrink-0 ${
+              listening
+                ? 'bg-red-50 border-red-300 text-red-700'
+                : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+          </button>
           <input
             type="text"
             value={prompt}

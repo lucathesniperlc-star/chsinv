@@ -152,7 +152,7 @@ export const PortfoliosView: React.FC<PortfoliosViewProps> = ({
   const [busy, setBusy] = useState(false);
 
   // Pre-trade TCA & EMS / FIX 4.4 OMS Dispatch state
-  const [omsChannel, setOmsChannel] = useState<OmsDispatchReceipt['omsChannel']>('BOTH');
+  const [omsChannel, setOmsChannel] = useState<OmsDispatchReceipt['omsChannel']>('FIX_4_4');
   const [omsBroker, setOmsBroker] = useState('Goldman Sachs Electronic (GSET)');
   const [omsAlgo, setOmsAlgo] = useState<ExecutionAlgo>('VWAP');
 
@@ -1324,9 +1324,8 @@ export const PortfoliosView: React.FC<PortfoliosViewProps> = ({
                                 onChange={(e) => setOmsChannel(e.target.value as OmsDispatchReceipt['omsChannel'])}
                                 className="px-2 py-1.5 border border-slate-300 rounded bg-white"
                               >
-                                <option value="BOTH">REST OMS + FIX 4.4</option>
-                                <option value="FIX_4_4">FIX 4.4 Gateway Only</option>
-                                <option value="REST_OMS">REST OMS Only</option>
+                                <option value="FIX_4_4">FIX 4.4 Gateway</option>
+                                <option value="REST_API">REST OMS API</option>
                               </select>
                               <select
                                 aria-label="EMS broker destination"
@@ -1365,7 +1364,7 @@ export const PortfoliosView: React.FC<PortfoliosViewProps> = ({
                                   });
                                   setWorkflowMsg({
                                     type: 'ok',
-                                    text: `Dispatched ${res.dispatchId} via ${res.omsChannel} (${res.fixMessages.length} FIX 4.4 message(s), T+1 allocations ready).`,
+                                    text: `Dispatched ${res.receiptId} via ${res.omsChannel} (${res.fixMessages.length} FIX 4.4 message(s), T+1 allocations ready).`,
                                   });
                                 } catch (err) {
                                   setWorkflowMsg({
@@ -1391,7 +1390,9 @@ export const PortfoliosView: React.FC<PortfoliosViewProps> = ({
                             {receipt && (
                               <div className="space-y-2">
                                 <div className="bg-slate-900 text-emerald-300 font-mono text-[10px] p-2.5 rounded overflow-x-auto space-y-1">
-                                  <div className="text-slate-400">FIX 4.4 NewOrderSingle (MsgType=D · {receipt.broker} · {receipt.algo}):</div>
+                                  <div className="text-slate-400">
+                                    FIX 4.4 NewOrderSingle (MsgType=D · {receipt.broker} · {receipt.algo} · {receipt.ackStatus}):
+                                  </div>
                                   {receipt.fixMessages.map((msg, i) => (
                                     <div key={i} className="whitespace-nowrap">{msg}</div>
                                   ))}
@@ -1399,9 +1400,9 @@ export const PortfoliosView: React.FC<PortfoliosViewProps> = ({
                                 <div className="bg-white border border-slate-200 rounded p-2">
                                   <div className="font-semibold text-slate-700 mb-1">T+1 Custodial Allocations</div>
                                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 font-mono text-[10px] text-slate-600">
-                                    {receipt.allocations.map((al, idx) => (
-                                      <div key={idx}>
-                                        {al.account}: {al.side} {al.quantity.toLocaleString()} {al.symbol} ({al.settlementDate})
+                                    {receipt.allocations.map((al) => (
+                                      <div key={al.accountId}>
+                                        {al.accountName} ({al.splitPct}%): {formatCurrency(al.notionalUsd, 'USD', false)} · {al.settleDate} · {al.settlementStatus}
                                       </div>
                                     ))}
                                   </div>

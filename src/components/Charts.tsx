@@ -283,7 +283,7 @@ export const YieldCurveChart: React.FC<{ points: YieldCurvePoint[] }> = ({ point
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
 
-  const allVals = points.flatMap((p) => [p.yieldPct, p.priorMonthPct]);
+  const allVals = points.flatMap((p) => [p.yieldPct, p.priorDayPct]);
   const minY = Math.min(...allVals) - 0.15;
   const maxY = Math.max(...allVals) + 0.15;
   const range = Math.max(0.1, maxY - minY);
@@ -295,7 +295,7 @@ export const YieldCurveChart: React.FC<{ points: YieldCurvePoint[] }> = ({ point
     .map((pt, i) => `${i === 0 ? 'M' : 'L'} ${getX(i).toFixed(1)} ${getY(pt.yieldPct).toFixed(1)}`)
     .join(' ');
   const priorLine = points
-    .map((pt, i) => `${i === 0 ? 'M' : 'L'} ${getX(i).toFixed(1)} ${getY(pt.priorMonthPct).toFixed(1)}`)
+    .map((pt, i) => `${i === 0 ? 'M' : 'L'} ${getX(i).toFixed(1)} ${getY(pt.priorDayPct).toFixed(1)}`)
     .join(' ');
 
   const yTicks = [0, 0.5, 1].map((t) => minY + t * range);
@@ -330,7 +330,7 @@ export const YieldCurveChart: React.FC<{ points: YieldCurvePoint[] }> = ({ point
           <span className="w-3.5 h-0.5 bg-blue-800 inline-block" /> Spot UST Curve
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="w-3.5 h-0.5 bg-slate-400 inline-block" /> Prior Month-End
+          <span className="w-3.5 h-0.5 bg-slate-400 inline-block" /> Prior Close
         </span>
       </div>
     </div>

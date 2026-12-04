@@ -357,6 +357,7 @@ export interface StressScenario {
   name: string;
   description: string;
   type: 'HISTORICAL' | 'HYPOTHETICAL';
+  climateProvider?: string;
   shocks: {
     equityPct: number; // e.g., -0.15 for -15%
     ratesBps: number; // e.g., 200 for +200bps
@@ -364,6 +365,7 @@ export interface StressScenario {
     usdFxPct: number;
     creditSpreadBps?: number;
     carbonTaxPct?: number;
+    physicalRiskPct?: number;
     volatilityPts?: number;
     inflationBps?: number;
     liquidityHaircutPct?: number;
@@ -990,4 +992,27 @@ export interface ObservabilitySnapshot {
   }[];
 }
 
+export interface AiEvalCaseResult {
+  caseId: string;
+  category: 'GROUNDED_QA' | 'ABAC_BOUNDARY' | 'LICENSE_FILTER' | 'HITL_GATE' | 'INSUFFICIENT_REFUSAL';
+  prompt: string;
+  expectedBehavior: string;
+  observedOutcome: string;
+  citationScorePct: number;
+  groundingScorePct: number;
+  passed: boolean;
+}
+
+export interface AiEvaluationReport {
+  runId: string;
+  evaluatedAt: string;
+  modelVersion: string;
+  policyVersion: string;
+  citationCoveragePct: number;
+  factualGroundingPct: number;
+  abacRefusalAccuracyPct: number;
+  hitlGateAccuracyPct: number;
+  overallPass: boolean;
+  cases: AiEvalCaseResult[];
+}
 

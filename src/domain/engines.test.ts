@@ -4,6 +4,7 @@ import {
   globalWorkspaceSearch,
   normalizeTickerSymbol,
   resolveSecurityQuery,
+  runAiGoldenEvaluationSuite,
 } from './policyEngine';
 import {
   applyCorporateActionVersion,
@@ -196,6 +197,13 @@ test('Risk calculation, liquidity schedule, max drawdown, and climate/credit str
   const res2 = runStressScenario(snap, INSTRUMENTS, climateScen);
   assert.deepEqual(res1, res2);
   assert.ok(res1.stressPnl < 0);
+  assert.ok(res1.assumptions.some((a) => a.includes('NGFS Net Zero 2050')));
+
+  const physicalScen = STRESS_SCENARIOS.find((s) => s.scenarioVersionId === 'scv_climate_physical')!;
+  assert.ok(physicalScen);
+  const physRes = runStressScenario(snap, INSTRUMENTS, physicalScen);
+  assert.ok(physRes.stressPnl < 0);
+  assert.ok(physRes.assumptions.some((a) => a.includes('NGFS Acute Physical Risk Provider')));
 });
 
 test('Brinson-Fachler attribution reconciles across sector, country, and currency levels including FX effects', () => {
@@ -661,6 +669,17 @@ test('Private Markets enforces ABAC on restricted funds, processes cashflows, an
   assert.equal(creditDeal.status, 'UNDERWRITING');
 });
 
-
-
-
+test('AI Golden Evaluation Suite validates citation coverage >=95%, grounding >=90%, ABAC refusal, and HITL gating', () => {
+  const report = runAiGoldenEvaluationSuite({
+    personas: USER_PERSONAS,
+    portfolios: PORTFOLIOS,
+    documents: RESEARCH_DOCUMENTS,
+    evaluatedAt: '2026-12-04T16:00:00Z',
+  });
+  assert.equal(report.overallPass, true);
+  assert.ok(report.citationCoveragePct >= 95);
+  assert.ok(report.factualGroundingPct >= 90);
+  assert.equal(report.abacRefusalAccuracyPct, 100);
+  assert.equal(report.hitlGateAccuracyPct, 100);
+  assert.equal(report.cases.length, 5);
+});

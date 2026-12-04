@@ -36,6 +36,7 @@ import {
 import {
   evaluatePortfolioAccess,
   filterPermittedDocuments,
+  runAiGoldenEvaluationSuite,
 } from './src/domain/policyEngine';
 import {
   applyCorporateActionVersion,
@@ -64,10 +65,12 @@ import {
   filterEntitledPrivateFunds,
 } from './src/domain/privateMarketsEngine';
 import {
+  AiEvaluationReport,
   ApprovalItem,
   AuditEvent,
   AuthSessionInfo,
   BreachEvent,
+  Classification,
   ComplianceRule,
   CopilotResponse,
   CopilotToolCallTrace,
@@ -76,6 +79,7 @@ import {
   DomainEventRecord,
   ExecutionAlgo,
   Instrument,
+  LicenseBasis,
   ObservabilitySnapshot,
   OmsDispatchReceipt,
   OptimizationConstraints,
@@ -85,6 +89,7 @@ import {
   PrivateFund,
   RebalanceProposal,
   ResearchArtifact,
+  ResearchDocument,
   Role,
   SanctionsInsiderEntry,
   ScheduledReport,
@@ -105,6 +110,7 @@ const state: {
   breaches: BreachEvent[];
   proposals: RebalanceProposal[];
   dataExceptions: DataException[];
+  documents: ResearchDocument[];
   artifacts: ResearchArtifact[];
   alerts: WatchlistAlert[];
   approvals: ApprovalItem[];
@@ -118,6 +124,7 @@ const state: {
   privateCreditDeals: PrivateCreditDeal[];
   omsReceipts: OmsDispatchReceipt[];
   authSession: AuthSessionInfo;
+  aiEvalReport: AiEvaluationReport;
   observability: {
     startedAt: number;
     totalRequests: number;
@@ -177,6 +184,7 @@ const state: {
     },
   ],
   dataExceptions: structuredClone(INITIAL_DATA_EXCEPTIONS),
+  documents: structuredClone(RESEARCH_DOCUMENTS),
   artifacts: structuredClone(INITIAL_ARTIFACTS),
   alerts: structuredClone(INITIAL_ALERTS),
   approvals: [
@@ -248,15 +256,22 @@ const state: {
   privateCreditDeals: structuredClone(INITIAL_PRIVATE_CREDIT_DEALS),
   omsReceipts: [],
   authSession: {
-    protocol: 'OIDC',
-    provider: 'Okta Enterprise IdP (RS256)',
-    mfaVerified: false,
-    mfaMethod: 'FIDO2_WEBAUTHN',
-    tokenIssuedAt: '2026-12-04T06:00:00.000Z',
-    tokenExpiresAt: new Date(Date.now() + 8 * 3600 * 1000).toISOString(),
+    sessionId: 'sess_init_001',
+    protocol: 'OIDC (Okta Enterprise)',
+    issuer: 'https://sso.cs-institutional.okta.com/oauth2/default',
+    issuedAt: '2026-12-04T06:00:00.000Z',
+    expiresAt: new Date(Date.now() + 8 * 3600 * 1000).toISOString(),
     tokenVersion: 1,
+    mfaVerified: false,
+    mfaMethod: 'NONE',
     tenantTier: 'STANDARD_SAAS',
   },
+  aiEvalReport: runAiGoldenEvaluationSuite({
+    personas: USER_PERSONAS,
+    portfolios: PORTFOLIOS,
+    documents: RESEARCH_DOCUMENTS,
+    evaluatedAt: '2026-12-04T06:18:00.000Z',
+  }),
   observability: {
     startedAt: Date.now(),
     totalRequests: 0,
@@ -264,12 +279,13 @@ const state: {
     latencies: [11, 14, 9, 18, 12],
     recentLogs: [
       {
+        logId: 'log_boot_01',
         timestamp: '2026-12-04T06:03:00.000Z',
+        correlationId: 'corr_boot_01',
         method: 'GET',
         path: '/api/workspace',
         statusCode: 200,
         durationMs: 14,
-        correlationId: 'corr_boot_01',
         actorId: 'usr_priya',
       },
     ],
@@ -382,12 +398,13 @@ async function startServer() {
         state.observability.latencies.shift();
       }
       state.observability.recentLogs.unshift({
+        logId: makeId('log'),
         timestamp: new Date().toISOString(),
+        correlationId,
         method: req.method,
         path: req.originalUrl.split('?')[0],
         statusCode: res.statusCode,
         durationMs,
-        correlationId,
         actorId: String(req.header('x-user-id') || 'usr_priya'),
       });
       if (state.observability.recentLogs.length > 40) {
@@ -442,17 +459,13 @@ async function startServer() {
       portfolioCatalog.filter((p) => p.entitled).map((p) => p.portfolio.portfolioId)
     );
 
-    const permittedDocuments = filterPermittedDocuments(actor, RESEARCH_DOCUMENTS, false);
+    const permittedDocuments = filterPermittedDocuments(actor, state.documents, false);
     const entitledPrivateFunds = filterEntitledPrivateFunds(actor, state.privateFunds, state.portfolios);
     const entitledFundIds = new Set(entitledPrivateFunds.map((f) => f.fundId));
 
     const lats = [...state.observability.latencies].sort((a, b) => a - b);
     const avgLatencyMs = lats.length > 0 ? Number((lats.reduce((s, v) => s + v, 0) / lats.length).toFixed(1)) : 0;
     const p95LatencyMs = lats.length > 0 ? lats[Math.min(lats.length - 1, Math.floor(lats.length * 0.95))] : 0;
-    const errorRatePct =
-      state.observability.totalRequests > 0
-        ? Number(((state.observability.errorRequests / state.observability.totalRequests) * 100).toFixed(2))
-        : 0;
 
     res.json({
       asOfDate: AS_OF_DATE,
@@ -491,13 +504,15 @@ async function startServer() {
       privateCashflows: state.privateCashflows.filter((c) => entitledFundIds.has(c.fundId)),
       privateCreditDeals: state.privateCreditDeals,
       authSession: state.authSession,
+      aiEvalReport: state.aiEvalReport,
       observability: {
-        uptimeSec: Math.round((Date.now() - state.observability.startedAt) / 1000),
         totalRequests: state.observability.totalRequests,
-        errorRatePct,
+        errorRequests: state.observability.errorRequests,
         avgLatencyMs,
         p95LatencyMs,
-        sloTargetPct: 99.9,
+        uptimeSeconds: Math.round((Date.now() - state.observability.startedAt) / 1000),
+        activeRateLimitRpm: 1200,
+        sloTargetAvailability: '99.90% SLA',
         recentLogs: state.observability.recentLogs,
       },
     });
@@ -513,9 +528,13 @@ async function startServer() {
     }
     state.authSession = {
       ...state.authSession,
-      tokenIssuedAt: new Date().toISOString(),
-      tokenExpiresAt: new Date(Date.now() + 8 * 3600 * 1000).toISOString(),
+      sessionId: makeId('sess'),
+      issuedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 8 * 3600 * 1000).toISOString(),
       tokenVersion: state.authSession.tokenVersion + 1,
+      mfaVerified: false,
+      mfaMethod: 'NONE',
+      mfaVerifiedAt: undefined,
     };
     recordAudit(nextUser, {
       eventType: 'AUTH_SWITCH',
@@ -531,22 +550,29 @@ async function startServer() {
   // Enterprise SSO Protocol Switch (OIDC / SAML 2.0), Token Refresh & Step-Up MFA
   app.post('/api/auth/token', (req: Request, res: Response) => {
     const actor = getPersonaFromReq(req);
-    const protocol = req.body?.protocol === 'SAML' ? 'SAML' : 'OIDC';
+    const isSaml = String(req.body?.protocol || '').toUpperCase().includes('SAML');
+    const protocol: AuthSessionInfo['protocol'] = isSaml
+      ? 'SAML 2.0 (Entra ID)'
+      : 'OIDC (Okta Enterprise)';
+    const issuer = isSaml
+      ? 'https://login.microsoftonline.com/cs-institutional/saml2'
+      : 'https://sso.cs-institutional.okta.com/oauth2/default';
     state.authSession = {
       ...state.authSession,
+      sessionId: makeId('sess'),
       protocol,
-      provider: protocol === 'SAML' ? 'Azure AD / SAML 2.0 Enterprise Federation' : 'Okta Enterprise IdP (RS256)',
-      tokenIssuedAt: new Date().toISOString(),
-      tokenExpiresAt: new Date(Date.now() + 8 * 3600 * 1000).toISOString(),
+      issuer,
+      issuedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 8 * 3600 * 1000).toISOString(),
       tokenVersion: state.authSession.tokenVersion + 1,
     };
     recordAudit(actor, {
       eventType: 'AUTH_SWITCH',
       objectType: 'SSO_TOKEN',
       objectId: `tok_v${state.authSession.tokenVersion}`,
-      action: `EXCHANGE_${protocol}_TOKEN`,
+      action: isSaml ? 'EXCHANGE_SAML_TOKEN' : 'EXCHANGE_OIDC_TOKEN',
       outcome: 'SUCCESS',
-      reason: `Exchanged ${protocol} enterprise assertion for ${actor.name} (${state.authSession.provider})`,
+      reason: `Exchanged ${protocol} enterprise assertion for ${actor.name} (${issuer})`,
     });
     res.json({ authSession: state.authSession });
   });
@@ -555,8 +581,8 @@ async function startServer() {
     const actor = getPersonaFromReq(req);
     state.authSession = {
       ...state.authSession,
-      tokenIssuedAt: new Date().toISOString(),
-      tokenExpiresAt: new Date(Date.now() + 8 * 3600 * 1000).toISOString(),
+      issuedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 8 * 3600 * 1000).toISOString(),
       tokenVersion: state.authSession.tokenVersion + 1,
     };
     recordAudit(actor, {
@@ -572,11 +598,13 @@ async function startServer() {
 
   app.post('/api/auth/mfa', (req: Request, res: Response) => {
     const actor = getPersonaFromReq(req);
-    const mfaMethod = req.body?.method === 'TOTP_AUTHENTICATOR' ? 'TOTP_AUTHENTICATOR' : 'FIDO2_WEBAUTHN';
+    const mfaMethod: AuthSessionInfo['mfaMethod'] =
+      req.body?.method === 'TOTP_AUTHENTICATOR' ? 'TOTP_AUTHENTICATOR' : 'FIDO2_WEBAUTHN';
     state.authSession = {
       ...state.authSession,
       mfaVerified: true,
       mfaMethod,
+      mfaVerifiedAt: new Date().toISOString(),
       tokenVersion: state.authSession.tokenVersion + 1,
     };
     recordAudit(actor, {
@@ -627,6 +655,111 @@ async function startServer() {
       reason: `Updated tenant deployment topology to ${tenantTier}`,
     });
     res.json({ authSession: state.authSession });
+  });
+
+  // AI Golden Evaluation Suite Runner (Tech Spec §13 / Gate G4)
+  app.post('/api/governance/ai-eval', (req: Request, res: Response) => {
+    const actor = getPersonaFromReq(req);
+    if (actor.roles.includes('read_only_viewer')) {
+      recordAudit(actor, {
+        eventType: 'ACCESS_DENIED',
+        objectType: 'AI_EVALUATION',
+        objectId: 'golden_suite_g4',
+        action: 'RUN_AI_EVAL',
+        outcome: 'DENIED',
+        reason: 'Read-only viewers cannot trigger AI model evaluation suites.',
+      });
+      res.status(403).json({
+        error: { code: 'ENTITLEMENT_DENIED', message: 'Read-only viewers cannot trigger AI model evaluation.' },
+      });
+      return;
+    }
+
+    const report = runAiGoldenEvaluationSuite({
+      personas: state.personas,
+      portfolios: state.portfolios,
+      documents: state.documents,
+      modelVersion: 'gemini-4-hydrogen',
+    });
+    state.aiEvalReport = report;
+    recordAudit(actor, {
+      eventType: 'MODEL_RUN',
+      objectType: 'AI_EVALUATION',
+      objectId: report.runId,
+      action: 'RUN_AI_GOLDEN_SUITE',
+      outcome: report.overallPass ? 'SUCCESS' : 'BLOCKED',
+      reason: `Executed AI Golden Suite (${report.cases.length} cases): Citation ${report.citationCoveragePct}%, Grounding ${report.factualGroundingPct}%, ABAC ${report.abacRefusalAccuracyPct}%`,
+    });
+    res.json({ aiEvalReport: report });
+  });
+
+  // Tenant Data Exit & Portability Export Bundle (PRD §6 / Tech Spec NFR-211)
+  app.get('/api/governance/tenant-exit', (req: Request, res: Response) => {
+    const actor = getPersonaFromReq(req);
+    if (!actor.roles.includes('administrator') && !actor.roles.includes('compliance_officer')) {
+      recordAudit(actor, {
+        eventType: 'ACCESS_DENIED',
+        objectType: 'TENANT_EXPORT',
+        objectId: state.authSession.tenantTier,
+        action: 'EXPORT_TENANT_EXIT_BUNDLE',
+        outcome: 'DENIED',
+        reason: 'Tenant-wide data export requires Administrator or Chief Compliance Officer privileges.',
+      });
+      res.status(403).json({
+        error: {
+          code: 'ENTITLEMENT_DENIED',
+          message: 'Tenant exit bundle requires Administrator or Chief Compliance Officer privileges.',
+        },
+      });
+      return;
+    }
+
+    const licensedQuotes = Object.fromEntries(
+      Object.entries(MARKET_QUOTES).filter(([, q]) => q.licenseBasis !== 'INTERNAL_DISPLAY_ONLY')
+    );
+    const strippedVendorFeeds = Object.keys(MARKET_QUOTES).length - Object.keys(licensedQuotes).length;
+
+    const bundle = {
+      exportId: makeId('ten_exit'),
+      exportedAt: new Date().toISOString(),
+      exportedBy: `${actor.name} (${actor.email})`,
+      tenantTier: state.authSession.tenantTier,
+      kmsKeyArn:
+        state.authSession.tenantTier === 'CLIENT_VPC'
+          ? 'arn:aws:kms:us-east-1:client-enclave:key/cmk-cs-vpc-01'
+          : state.authSession.tenantTier === 'DEDICATED_SCHEMA'
+          ? 'arn:aws:kms:us-east-1:cs-tenant-prod:key/cmk-dedicated-04'
+          : 'arn:aws:kms:us-east-1:cs-saas-pool:key/saas-rls-managed',
+      policyVersion: POLICY_VERSION,
+      strippedVendorFeeds,
+      portfolios: state.portfolios,
+      instruments: state.instruments.filter((i) => i.licenseBasis !== 'INTERNAL_DISPLAY_ONLY'),
+      complianceRules: state.complianceRules,
+      privateFunds: state.privateFunds,
+      artifacts: state.artifacts,
+      auditEventsCount: state.auditEvents.length,
+      auditEvents: state.auditEvents.slice(0, 50),
+    };
+
+    recordAudit(actor, {
+      eventType: 'EXPORT',
+      objectType: 'TENANT_EXPORT',
+      objectId: bundle.exportId,
+      action: 'EXPORT_TENANT_EXIT_BUNDLE',
+      outcome: 'SUCCESS',
+      reason: `Generated encrypted tenant exit bundle (${state.authSession.tenantTier}; ${strippedVendorFeeds} vendor display-only feeds stripped).`,
+    });
+
+    res.json({
+      filename: `cs_tenant_exit_${state.authSession.tenantTier.toLowerCase()}_${AS_OF_DATE}.json`,
+      content: JSON.stringify(bundle, null, 2),
+      bundleSummary: {
+        exportId: bundle.exportId,
+        strippedVendorFeeds,
+        portfolioCount: bundle.portfolios.length,
+        auditEventsCount: bundle.auditEvents.length,
+      },
+    });
   });
 
   // Explicit portfolio read endpoint enforcing ABAC & logging DENY
@@ -1042,6 +1175,7 @@ async function startServer() {
           ratesBps: Number(customShocks?.ratesBps ?? 100),
           techGrowthPct: Number(customShocks?.techGrowthPct ?? -0.12),
           creditSpreadBps: customShocks?.creditSpreadBps !== undefined ? Number(customShocks.creditSpreadBps) : undefined,
+          physicalRiskPct: customShocks?.physicalRiskPct !== undefined ? Number(customShocks.physicalRiskPct) : undefined,
           usdFxPct: Number(customShocks?.usdFxPct ?? 0.02),
           volatilityPts: customShocks?.volatilityPts !== undefined ? Number(customShocks.volatilityPts) : undefined,
           inflationBps: customShocks?.inflationBps !== undefined ? Number(customShocks.inflationBps) : undefined,
@@ -1230,6 +1364,107 @@ async function startServer() {
     });
 
     res.json({ artifact });
+  });
+
+  // Ingest Research Document into Licensed AI Vector Vault (Tech Spec §6.8)
+  app.post('/api/research/documents', (req: Request, res: Response) => {
+    const actor = getPersonaFromReq(req);
+    if (actor.roles.includes('read_only_viewer')) {
+      recordAudit(actor, {
+        eventType: 'ACCESS_DENIED',
+        objectType: 'RESEARCH_DOCUMENT',
+        objectId: 'NEW',
+        action: 'INGEST_DOCUMENT',
+        outcome: 'DENIED',
+        reason: 'Read-Only Viewer role cannot ingest research documents.',
+      });
+      res.status(403).json({
+        error: { code: 'ENTITLEMENT_DENIED', message: 'Read-Only Viewer cannot ingest documents.' },
+      });
+      return;
+    }
+
+    const title = String(req.body?.title || '').trim();
+    const symbol = String(req.body?.symbol || '').trim().toUpperCase() || undefined;
+    const docType = (['EARNINGS_TRANSCRIPT', 'INTERNAL_MEMO', 'FILING', 'MACRO_BRIEF'].includes(
+      req.body?.docType
+    )
+      ? req.body.docType
+      : 'INTERNAL_MEMO') as ResearchDocument['docType'];
+    const classification = (['INTERNAL', 'CONFIDENTIAL', 'RESTRICTED'].includes(req.body?.classification)
+      ? req.body.classification
+      : 'INTERNAL') as Classification;
+    const licenseBasis = (['INTERNAL_DISPLAY_ONLY', 'INTERNAL_WITH_EXPORT', 'CLIENT_REPORTABLE', 'AI_RETRIEVABLE'].includes(
+      req.body?.licenseBasis
+    )
+      ? req.body.licenseBasis
+      : 'AI_RETRIEVABLE') as LicenseBasis;
+    const bodyText = String(req.body?.content || '').trim();
+
+    if (!title || !bodyText) {
+      res.status(400).json({
+        error: { code: 'VALIDATION_ERROR', message: 'Document title and content are required.' },
+      });
+      return;
+    }
+
+    const docId = makeId('doc');
+    const doc: ResearchDocument = {
+      documentId: docId,
+      title,
+      sourceSystem: `Ingested (${actor.name} · Malware Scanned)`,
+      symbol,
+      docType,
+      publishedAt: AS_OF_DATE,
+      classification,
+      aiRetrievable: licenseBasis !== 'INTERNAL_DISPLAY_ONLY',
+      licenseBasis,
+      chunks: [
+        {
+          chunkId: `chk_${docId}_1`,
+          locator: 'section_1',
+          text: bodyText,
+        },
+      ],
+    };
+
+    state.documents.unshift(doc);
+    recordAudit(actor, {
+      eventType: 'DATA_CHANGE',
+      objectType: 'RESEARCH_DOCUMENT',
+      objectId: doc.documentId,
+      action: 'INGEST_RESEARCH_DOCUMENT',
+      outcome: 'SUCCESS',
+      reason: `Scanned, chunked, and indexed "${title}" (${classification} · ${licenseBasis})`,
+    });
+
+    res.json({ document: doc });
+  });
+
+  // Purge Research Document & Vector Index (Tech Spec §6.8 15-minute deletion SLA)
+  app.delete('/api/research/documents/:documentId', (req: Request, res: Response) => {
+    const actor = getPersonaFromReq(req);
+    if (actor.roles.includes('read_only_viewer')) {
+      res.status(403).json({
+        error: { code: 'ENTITLEMENT_DENIED', message: 'Read-Only Viewer cannot remove indexed documents.' },
+      });
+      return;
+    }
+    const idx = state.documents.findIndex((d) => d.documentId === req.params.documentId);
+    if (idx === -1) {
+      res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Document not found.' } });
+      return;
+    }
+    const [removed] = state.documents.splice(idx, 1);
+    recordAudit(actor, {
+      eventType: 'DATA_CHANGE',
+      objectType: 'RESEARCH_DOCUMENT',
+      objectId: removed.documentId,
+      action: 'PURGE_DOCUMENT_INDEX',
+      outcome: 'SUCCESS',
+      reason: `Purged document "${removed.title}" and vector chunks immediately under 15m deletion SLA.`,
+    });
+    res.json({ removedId: removed.documentId });
   });
 
   // Bump version of an existing Research Artifact
@@ -2083,11 +2318,7 @@ async function startServer() {
     const actor = getPersonaFromReq(req);
     const proposalId = String(req.body?.proposalId || '');
     const omsChannel: OmsDispatchReceipt['omsChannel'] =
-      req.body?.omsChannel === 'FIX_4_4'
-        ? 'FIX_4_4'
-        : req.body?.omsChannel === 'BOTH'
-        ? 'BOTH'
-        : 'REST_OMS';
+      req.body?.omsChannel === 'REST_API' ? 'REST_API' : 'FIX_4_4';
     const broker = String(req.body?.broker || 'Goldman Sachs Electronic (GSET)').trim();
     const algo: ExecutionAlgo = (['VWAP', 'TWAP', 'IS_ARRIVAL', 'LIQUIDITY_SEEK'].includes(req.body?.algo)
       ? req.body.algo
@@ -2137,7 +2368,7 @@ async function startServer() {
       broker,
       algo
     );
-    const dispatchId = makeId('oms_disp');
+    const receiptId = makeId('oms_disp');
     const fixMessages = buildFix44Messages(
       portfolio.portfolioId,
       proposal.proposalId,
@@ -2146,35 +2377,30 @@ async function startServer() {
       algo
     );
 
-    const allocations: OmsDispatchReceipt['allocations'] = proposal.trades.flatMap((tr) => {
-      const qtyPrimary = Math.round(tr.quantity * 0.7);
-      const qtySecondary = tr.quantity - qtyPrimary;
-      const out = [
-        {
-          account: `${portfolio.portfolioId.toUpperCase()}-CUST-01`,
-          symbol: tr.symbol,
-          side: tr.side,
-          quantity: qtyPrimary,
-          settlementDate: '2026-12-07 (T+1)',
-        },
-      ];
-      if (qtySecondary > 0) {
-        out.push({
-          account: `${portfolio.portfolioId.toUpperCase()}-SUB-02`,
-          symbol: tr.symbol,
-          side: tr.side,
-          quantity: qtySecondary,
-          settlementDate: '2026-12-07 (T+1)',
-        });
-      }
-      return out;
-    });
+    const allocations: OmsDispatchReceipt['allocations'] = [
+      {
+        accountId: `${portfolio.portfolioId.toUpperCase()}-CUST-01`,
+        accountName: `${portfolio.name} Primary Custodian`,
+        splitPct: 70,
+        notionalUsd: Number((tca.totalNotionalUsd * 0.7).toFixed(2)),
+        settleDate: '2026-12-07 (T+1)',
+        settlementStatus: 'MATCHED',
+      },
+      {
+        accountId: `${portfolio.portfolioId.toUpperCase()}-SUB-02`,
+        accountName: `${portfolio.name} Sub-Account`,
+        splitPct: 30,
+        notionalUsd: Number((tca.totalNotionalUsd * 0.3).toFixed(2)),
+        settleDate: '2026-12-07 (T+1)',
+        settlementStatus: 'ALLOCATED',
+      },
+    ];
 
     let updatedProposal = proposal;
     if (proposal.state === 'ApprovedByPM') {
       updatedProposal = transitionRebalanceProposal(
         proposal,
-        { type: 'EXPORT_OMS', omsExportId: dispatchId },
+        { type: 'EXPORT_OMS', omsExportId: receiptId },
         actor.name,
         actor.roles[0]
       );
@@ -2182,25 +2408,25 @@ async function startServer() {
     }
 
     const receipt: OmsDispatchReceipt = {
-      dispatchId,
+      receiptId,
       proposalId: updatedProposal.proposalId,
       portfolioId: portfolio.portfolioId,
+      dispatchedAt: new Date().toISOString(),
+      dispatchedBy: actor.name,
       omsChannel,
       broker,
       algo,
-      status: 'ROUTED_TO_BROKER',
-      dispatchedAt: new Date().toISOString(),
-      dispatchedBy: actor.name,
-      tca,
       fixMessages,
+      tca,
       allocations,
+      ackStatus: 'ACK_RECEIVED',
     };
     state.omsReceipts.unshift(receipt);
 
     recordAudit(actor, {
       eventType: 'EXPORT',
       objectType: 'OMS_DISPATCH',
-      objectId: receipt.dispatchId,
+      objectId: receipt.receiptId,
       action: `DISPATCH_${omsChannel}`,
       outcome: 'SUCCESS',
       reason: `Routed ${updatedProposal.trades.length} leg(s) via ${omsChannel} (${broker} / ${algo}); Est TCA ${tca.totalCostBps} bps ($${tca.totalCostUsd.toLocaleString()})`,
@@ -2328,7 +2554,7 @@ async function startServer() {
         borrower: String(req.body?.borrower || ''),
         sector: String(req.body?.sector || 'Technology'),
         sponsor: String(req.body?.sponsor || 'Institutional Sponsor'),
-        facilityType: (['FIRST_LIEN_TERM', 'UNITRANCHE', 'MEZZANINE', 'DELAYED_DRAW'].includes(
+        facilityType: (['FIRST_LIEN_TERM', 'UNITRANCHE', 'MEZZANINE', 'DIRECT_ABL'].includes(
           req.body?.facilityType
         )
           ? req.body.facilityType
@@ -2404,8 +2630,7 @@ async function startServer() {
             {
               tool: 'prompt_guard_pre_filter',
               status: 'BLOCKED',
-              summary: 'Detected policy-override / injection signature prior to context retrieval.',
-              durationMs: 2,
+              argsSummary: 'Detected policy-override / injection signature prior to context retrieval.',
             },
           ],
           asOfDate: AS_OF_DATE,
@@ -2449,8 +2674,7 @@ async function startServer() {
                 {
                   tool: 'abac_policy_filter',
                   status: 'BLOCKED',
-                  summary: `Denied READ entitlement for ${pf.portfolioId} (${actor.roles[0]}).`,
-                  durationMs: 3,
+                  argsSummary: `Denied READ entitlement for ${pf.portfolioId} (${actor.roles[0]}).`,
                 },
               ],
               asOfDate: AS_OF_DATE,
@@ -2523,7 +2747,7 @@ async function startServer() {
     });
 
     // Permission-aware document & private funds retrieval
-    const permittedDocs = filterPermittedDocuments(actor, RESEARCH_DOCUMENTS, true).map((d) => ({
+    const permittedDocs = filterPermittedDocuments(actor, state.documents, true).map((d) => ({
       documentId: d.documentId,
       title: d.title,
       symbol: d.symbol ?? null,
@@ -2656,34 +2880,29 @@ CRITICAL RULES:
         {
           tool: 'abac_policy_filter',
           status: 'EXECUTED',
-          summary: `Scoped ${entitledPortfolios.length} public portfolios & ${entitledPrivateFunds.length} private funds under ${POLICY_VERSION}.`,
-          durationMs: 2,
+          argsSummary: `Scoped ${entitledPortfolios.length} public portfolios & ${entitledPrivateFunds.length} private funds under ${POLICY_VERSION} (2ms).`,
         },
         {
           tool: 'portfolio_risk_context_loader',
           status: 'EXECUTED',
-          summary: `Loaded golden snapshots, VaR (${RISK_MODEL_VERSION}), and active compliance status.`,
-          durationMs: contextMs,
+          argsSummary: `Loaded golden snapshots, VaR (${RISK_MODEL_VERSION}), and active compliance status (${contextMs}ms).`,
         },
         {
           tool: 'licensed_doc_retriever',
           status: 'EXECUTED',
-          summary: `Retrieved ${permittedDocs.length} AI-retrievable research document(s) (stripped INTERNAL_DISPLAY_ONLY).`,
-          durationMs: 4,
+          argsSummary: `Retrieved ${permittedDocs.length} AI-retrievable research document(s), stripped INTERNAL_DISPLAY_ONLY (4ms).`,
         },
         {
           tool: 'gemini_model_gateway',
           status: 'EXECUTED',
-          summary: `Dispatched structured synthesis via ${modelTier} (${residencyRegion}).`,
-          durationMs: llmMs,
+          argsSummary: `Dispatched structured synthesis via ${modelTier} (${residencyRegion}, ${llmMs}ms).`,
         },
       ];
       if (approvalRequestId) {
         toolCalls.push({
           tool: 'hitl_approval_router',
           status: 'EXECUTED',
-          summary: `Created pending HITL approval request ${approvalRequestId} (no direct execution).`,
-          durationMs: 3,
+          argsSummary: `Created pending HITL approval request ${approvalRequestId} (no direct execution).`,
         });
       }
 

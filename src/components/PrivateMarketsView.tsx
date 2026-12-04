@@ -219,7 +219,7 @@ export const PrivateMarketsView: React.FC<PrivateMarketsViewProps> = ({
         </div>
         <div className="bg-white border border-slate-200 rounded-md p-3.5">
           <div className="text-[11px] text-slate-500">TVPI / DPI / Net IRR</div>
-          <div className="text-sm font-semibold font-mono tabular-nums text-slate-900 mt-1">
+          <div className="text-xs font-semibold font-mono tabular-nums text-slate-900 mt-1.5 whitespace-nowrap">
             {summary.weightedTvpi.toFixed(2)}x · {summary.weightedDpi.toFixed(2)}x · {summary.weightedNetIrrPct.toFixed(1)}%
           </div>
         </div>
@@ -263,7 +263,7 @@ export const PrivateMarketsView: React.FC<PrivateMarketsViewProps> = ({
                       <td className="py-3 px-4">
                         <div className="font-semibold text-slate-900">{f.name}</div>
                         <div className="text-[11px] text-slate-500 font-mono">
-                          {f.manager} · {f.linkedPortfolioId.toUpperCase()} ({f.classification})
+                          {f.gpName} · {f.linkedPortfolioId.toUpperCase()} ({f.classification})
                         </div>
                       </td>
                       <td className="py-3 px-4">
@@ -289,7 +289,7 @@ export const PrivateMarketsView: React.FC<PrivateMarketsViewProps> = ({
                         {f.netIrrPct.toFixed(1)}%
                       </td>
                       <td className="py-3 px-4 font-mono text-[11px] text-slate-600">
-                        <div>{f.valuationMethodology}</div>
+                        <div>{f.markMethodology}</div>
                         <div className="text-slate-400">As of {f.lastValuationDate}</div>
                       </td>
                     </tr>
@@ -340,7 +340,9 @@ export const PrivateMarketsView: React.FC<PrivateMarketsViewProps> = ({
                   <tr key={co.companyId} className="hover:bg-slate-50">
                     <td className="py-2.5 px-4">
                       <div className="font-semibold text-slate-900">{co.name}</div>
-                      <div className="text-[11px] text-slate-500 font-mono">{co.valuationBasis}</div>
+                      <div className="text-[11px] text-slate-500 font-mono">
+                        {co.stage} · Marked {co.valuationMarkDate}
+                      </div>
                     </td>
                     <td className="py-2.5 px-4">
                       <div className="font-medium text-slate-800">{co.fundName}</div>
@@ -356,7 +358,7 @@ export const PrivateMarketsView: React.FC<PrivateMarketsViewProps> = ({
                       {formatCurrency(co.lookThroughNavUsd, 'USD', true)}
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono tabular-nums">
-                      {co.evMultipleX.toFixed(1)}x
+                      {co.evRevenueMultiple.toFixed(1)}x
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono tabular-nums text-emerald-700 font-medium">
                       {formatPct(co.revenueGrowthYoY, true)}
@@ -562,7 +564,7 @@ export const PrivateMarketsView: React.FC<PrivateMarketsViewProps> = ({
                   >
                     <option value="FIRST_LIEN_TERM">1L Term Loan</option>
                     <option value="UNITRANCHE">Unitranche</option>
-                    <option value="DELAYED_DRAW">Delayed Draw</option>
+                    <option value="DIRECT_ABL">Direct ABL</option>
                     <option value="MEZZANINE">Mezzanine</option>
                   </select>
                 </div>

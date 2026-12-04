@@ -1496,12 +1496,28 @@ export const STRESS_SCENARIOS: StressScenario[] = [
     name: 'Climate Transition Carbon Tax Scenario ($125/tCO2)',
     description: 'Accelerated regulatory carbon pricing penalizing fossil-fuel emitters and supply-chain energy intensity.',
     type: 'HYPOTHETICAL',
+    climateProvider: 'NGFS Net Zero 2050 (Transition Provider v2)',
     shocks: {
       equityPct: -0.03,
       ratesBps: 25,
       techGrowthPct: 0.01,
       usdFxPct: 0.0,
       carbonTaxPct: -0.09,
+    },
+  },
+  {
+    scenarioVersionId: 'scv_climate_physical',
+    name: 'Climate Physical Acute Hazard (Coastal & Fab Disruption)',
+    description: 'Pluggable NGFS Hot House (+3.0°C) physical risk shock modeling extreme weather disruption across APAC foundry & energy infrastructure.',
+    type: 'HYPOTHETICAL',
+    climateProvider: 'NGFS Acute Physical Risk Provider v1',
+    shocks: {
+      equityPct: -0.04,
+      ratesBps: 15,
+      techGrowthPct: -0.03,
+      usdFxPct: 0.015,
+      physicalRiskPct: -0.085,
+      volatilityPts: 8,
     },
   },
 ];

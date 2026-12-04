@@ -4,8 +4,11 @@ import {
   BarChart3,
   Briefcase,
   Database,
+  KeyRound,
+  Layers,
   LayoutDashboard,
   Menu,
+  RefreshCw,
   Search,
   ShieldCheck,
   Sparkles,
@@ -13,7 +16,10 @@ import {
 } from 'lucide-react';
 import { globalWorkspaceSearch, GlobalSearchHit } from './domain/policyEngine';
 import {
+  AuthSessionInfo,
   CopilotResponse,
+  ExecutionAlgo,
+  OmsDispatchReceipt,
   OptimizationConstraints,
   OptimizationResult,
   ScenarioRunResult,
@@ -23,6 +29,7 @@ import {
 import { WorkspaceData, WorkspaceTab } from './types/workspace';
 import { MorningReviewView } from './components/MorningReviewView';
 import { PortfolioSubTab, PortfoliosView } from './components/PortfoliosView';
+import { PrivateMarketsView } from './components/PrivateMarketsView';
 import { ResearchView } from './components/ResearchView';
 import { RiskStudioView } from './components/RiskStudioView';
 import { ComplianceView } from './components/ComplianceView';
@@ -32,6 +39,7 @@ import { GovernanceView } from './components/GovernanceView';
 const NAV_ITEMS: { id: WorkspaceTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'morning', label: 'Morning Review', icon: LayoutDashboard },
   { id: 'portfolios', label: 'Portfolios', icon: Briefcase },
+  { id: 'private_markets', label: 'Private Markets', icon: Layers },
   { id: 'research', label: 'Research', icon: BarChart3 },
   { id: 'risk', label: 'Risk Studio', icon: Activity },
   { id: 'compliance', label: 'Compliance', icon: ShieldCheck },
@@ -57,6 +65,8 @@ export default function App() {
   const [selectedSymbol, setSelectedSymbol] = useState<string>('AAPL');
   const [globalSearch, setGlobalSearch] = useState('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [ssoModalOpen, setSsoModalOpen] = useState(false);
+  const [ssoBusy, setSsoBusy] = useState(false);
 
   const apiFetch = useCallback(
     async <T,>(url: string, options: RequestInit = {}, overrideUserId?: string): Promise<T> => {
@@ -139,6 +149,11 @@ export default function App() {
   };
 
   const handleOpenSearchHit = (hit: GlobalSearchHit) => {
+    if (hit.entityType === 'PRIVATE_FUND') {
+      setActiveTab('private_markets');
+      setGlobalSearch('');
+      return;
+    }
     if (hit.symbol) setSelectedSymbol(hit.symbol);
     if (hit.entityType === 'MACRO') setResearchSubTab('macro');
     else if (hit.entityType === 'DOCUMENT') setResearchSubTab('filings');
@@ -155,6 +170,7 @@ export default function App() {
       macroSeries: data.macroSeries,
       documents: data.documents,
       artifacts: data.artifacts,
+      privateFunds: data.privateFunds,
     });
   }, [data, globalSearch]);
 
@@ -333,8 +349,38 @@ export default function App() {
             )}
           </div>
 
-          {/* Zone 3: Active Persona Switcher */}
-          <div className="flex items-center gap-3 shrink-0">
+          {/* Zone 3: Enterprise SSO/MFA & Active Persona Switcher */}
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            {(() => {
+              const isPrivileged =
+                data.activeUser.roles.includes('administrator') ||
+                data.activeUser.roles.includes('compliance_officer');
+              const mfaMissingPriv = isPrivileged && !data.authSession.mfaVerified;
+              return (
+                <button
+                  type="button"
+                  onClick={() => setSsoModalOpen(true)}
+                  aria-label="Enterprise SSO & MFA Session Controls"
+                  className={`px-2.5 py-1.5 text-[11px] font-mono rounded-md border inline-flex items-center gap-1.5 whitespace-nowrap ${
+                    data.authSession.mfaVerified
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                      : mfaMissingPriv
+                      ? 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
+                      : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span className="hidden md:inline">
+                    {data.authSession.protocol.startsWith('SAML') ? 'SAML 2.0' : 'OIDC'} ·{' '}
+                  </span>
+                  {data.authSession.mfaVerified
+                    ? 'MFA Verified'
+                    : mfaMissingPriv
+                    ? 'MFA Required'
+                    : 'SSO / MFA'}
+                </button>
+              );
+            })()}
             <label htmlFor="persona-switcher" className="sr-only">
               Active User Persona
             </label>
@@ -435,6 +481,39 @@ export default function App() {
                 });
                 await refreshWorkspace();
               }}
+              onDispatchOms={async (payload: {
+                proposalId: string;
+                omsChannel: OmsDispatchReceipt['omsChannel'];
+                broker: string;
+                algo: ExecutionAlgo;
+              }) => {
+                const res = await apiFetch<{ receipt: OmsDispatchReceipt }>('/api/oms/dispatch', {
+                  method: 'POST',
+                  body: JSON.stringify(payload),
+                });
+                await refreshWorkspace();
+                return res.receipt;
+              }}
+            />
+          )}
+
+          {activeTab === 'private_markets' && (
+            <PrivateMarketsView
+              data={data}
+              onPostCashflow={async (payload) => {
+                await apiFetch('/api/private-markets/cashflows', {
+                  method: 'POST',
+                  body: JSON.stringify(payload),
+                });
+                await refreshWorkspace();
+              }}
+              onCreateCreditDeal={async (payload) => {
+                await apiFetch('/api/private-markets/credit-deals', {
+                  method: 'POST',
+                  body: JSON.stringify(payload),
+                });
+                await refreshWorkspace();
+              }}
             />
           )}
 
@@ -481,6 +560,19 @@ export default function App() {
                 await apiFetch('/api/alerts', {
                   method: 'POST',
                   body: JSON.stringify(payload),
+                });
+                await refreshWorkspace();
+              }}
+              onIngestDocument={async (payload) => {
+                await apiFetch('/api/research/documents', {
+                  method: 'POST',
+                  body: JSON.stringify(payload),
+                });
+                await refreshWorkspace();
+              }}
+              onDeleteDocument={async (documentId) => {
+                await apiFetch(`/api/research/documents/${documentId}`, {
+                  method: 'DELETE',
                 });
                 await refreshWorkspace();
               }}
@@ -628,10 +720,212 @@ export default function App() {
                 });
                 await refreshWorkspace();
               }}
+              onUpdateTenantTier={async (tenantTier: AuthSessionInfo['tenantTier']) => {
+                await apiFetch('/api/governance/tenant-tier', {
+                  method: 'POST',
+                  body: JSON.stringify({ tenantTier }),
+                });
+                await refreshWorkspace();
+              }}
+              onRunAiEval={async () => {
+                await apiFetch('/api/governance/ai-eval', {
+                  method: 'POST',
+                  body: JSON.stringify({}),
+                });
+                await refreshWorkspace();
+              }}
+              onVerifyMfa={async () => {
+                await apiFetch('/api/auth/mfa', {
+                  method: 'POST',
+                  body: JSON.stringify({ method: 'FIDO2_WEBAUTHN' }),
+                });
+                await refreshWorkspace();
+              }}
+              onExportTenantExit={async () => {
+                const res = await apiFetch<{
+                  filename: string;
+                  content: string;
+                  bundleSummary: { exportId: string; strippedVendorFeeds: number };
+                }>('/api/governance/tenant-exit');
+                await refreshWorkspace();
+                return res;
+              }}
             />
           )}
         </main>
       </div>
+
+      {/* Enterprise SSO & Step-Up MFA Modal */}
+      {ssoModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="sso-modal-title"
+          className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+        >
+          <div className="bg-white border border-slate-200 rounded-md shadow-xl max-w-lg w-full p-5 space-y-4 text-xs">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h2 id="sso-modal-title" className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                  <KeyRound className="w-4 h-4 text-blue-800" /> Enterprise Federation & Step-Up MFA
+                </h2>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  OIDC / SAML 2.0 session claims, short-lived JWT rotation, and hardware MFA attestation
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSsoModalOpen(false)}
+                aria-label="Close SSO modal"
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="bg-slate-50 border border-slate-200 rounded p-3.5 space-y-1.5 font-mono text-[11px]">
+              <div className="flex justify-between">
+                <span className="text-slate-500">Subject:</span>
+                <span className="text-slate-900 font-semibold">{data.activeUser.email}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Protocol:</span>
+                <span className="text-blue-800 font-semibold">{data.authSession.protocol}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500 shrink-0">Issuer:</span>
+                <span className="text-slate-700 truncate">{data.authSession.issuer}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Token / Session:</span>
+                <span className="text-slate-800">v{data.authSession.tokenVersion} ({data.authSession.sessionId})</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Step-Up MFA:</span>
+                <span className={data.authSession.mfaVerified ? 'text-emerald-700 font-semibold' : 'text-amber-700 font-semibold'}>
+                  {data.authSession.mfaVerified ? `VERIFIED (${data.authSession.mfaMethod})` : 'REQUIRED FOR ELEVATED ACTIONS'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Tenant Isolation:</span>
+                <span className="text-slate-800">{data.authSession.tenantTier}</span>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-[11px] font-semibold text-slate-700">Switch Federation Protocol</div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={ssoBusy}
+                  onClick={async () => {
+                    setSsoBusy(true);
+                    try {
+                      await apiFetch('/api/auth/token', {
+                        method: 'POST',
+                        body: JSON.stringify({ protocol: 'OIDC' }),
+                      });
+                      await refreshWorkspace();
+                    } finally {
+                      setSsoBusy(false);
+                    }
+                  }}
+                  className={`py-2 px-3 rounded border font-medium ${
+                    data.authSession.protocol.startsWith('OIDC')
+                      ? 'bg-blue-50 border-blue-300 text-blue-900 font-semibold'
+                      : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  OIDC (Okta Enterprise)
+                </button>
+                <button
+                  type="button"
+                  disabled={ssoBusy}
+                  onClick={async () => {
+                    setSsoBusy(true);
+                    try {
+                      await apiFetch('/api/auth/token', {
+                        method: 'POST',
+                        body: JSON.stringify({ protocol: 'SAML' }),
+                      });
+                      await refreshWorkspace();
+                    } finally {
+                      setSsoBusy(false);
+                    }
+                  }}
+                  className={`py-2 px-3 rounded border font-medium ${
+                    data.authSession.protocol.startsWith('SAML')
+                      ? 'bg-blue-50 border-blue-300 text-blue-900 font-semibold'
+                      : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  SAML 2.0 (Entra ID)
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-2 pt-2 border-t border-slate-100">
+              <div className="text-[11px] font-semibold text-slate-700">Session Rotation & Step-Up MFA</div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={ssoBusy}
+                  onClick={async () => {
+                    setSsoBusy(true);
+                    try {
+                      await apiFetch('/api/auth/refresh', { method: 'POST', body: JSON.stringify({}) });
+                      await refreshWorkspace();
+                    } finally {
+                      setSsoBusy(false);
+                    }
+                  }}
+                  className="px-3 py-1.5 font-medium text-slate-800 bg-slate-100 border border-slate-300 rounded hover:bg-slate-200 inline-flex items-center gap-1"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" /> Rotate JWT Token
+                </button>
+                <button
+                  type="button"
+                  disabled={ssoBusy}
+                  onClick={async () => {
+                    setSsoBusy(true);
+                    try {
+                      await apiFetch('/api/auth/mfa', {
+                        method: 'POST',
+                        body: JSON.stringify({ method: 'FIDO2_WEBAUTHN' }),
+                      });
+                      await refreshWorkspace();
+                    } finally {
+                      setSsoBusy(false);
+                    }
+                  }}
+                  className="px-3 py-1.5 font-semibold text-white bg-emerald-700 rounded hover:bg-emerald-800"
+                >
+                  Verify FIDO2 WebAuthn
+                </button>
+                <button
+                  type="button"
+                  disabled={ssoBusy}
+                  onClick={async () => {
+                    setSsoBusy(true);
+                    try {
+                      await apiFetch('/api/auth/mfa', {
+                        method: 'POST',
+                        body: JSON.stringify({ method: 'TOTP_AUTHENTICATOR' }),
+                      });
+                      await refreshWorkspace();
+                    } finally {
+                      setSsoBusy(false);
+                    }
+                  }}
+                  className="px-3 py-1.5 font-medium text-slate-800 bg-white border border-slate-300 rounded hover:bg-slate-50"
+                >
+                  Verify TOTP Code
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

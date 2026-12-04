@@ -1,12 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { BellPlus, BookmarkPlus, CheckCircle2, FileText, GitCommitHorizontal, MessageSquarePlus, Radio, Search } from 'lucide-react';
+import { BellPlus, BookmarkPlus, CheckCircle2, FilePlus2, FileText, GitCommitHorizontal, MessageSquarePlus, Radio, Search, Trash2 } from 'lucide-react';
 import { generateOhlcvHistory } from '../domain/seedData';
 import { resolveSecurityQuery } from '../domain/policyEngine';
 import { EntitledPortfolioItem, WorkspaceData } from '../types/workspace';
 import { formatCurrency, formatDateTime, formatPct } from '../utils/formatters';
 import { MacroSparkChart, OhlcvAreaChart, YieldCurveChart } from './Charts';
 
-import { WatchlistAlert } from '../domain/types';
+import { Classification, LicenseBasis, ResearchDocument, WatchlistAlert } from '../domain/types';
 
 type ResearchSubTab = 'security' | 'screener' | 'filings' | 'macro' | 'artifacts';
 
@@ -39,6 +39,15 @@ interface ResearchViewProps {
     conditionType: WatchlistAlert['conditionType'];
     thresholdLabel: string;
   }) => Promise<void>;
+  onIngestDocument: (payload: {
+    title: string;
+    symbol?: string;
+    docType: ResearchDocument['docType'];
+    classification: Classification;
+    licenseBasis: LicenseBasis;
+    content: string;
+  }) => Promise<void>;
+  onDeleteDocument: (documentId: string) => Promise<void>;
 }
 
 const DEFAULT_PRESETS: ScreenerPreset[] = [
@@ -58,6 +67,8 @@ export const ResearchView: React.FC<ResearchViewProps> = ({
   onReviewArtifact,
   onCommentArtifact,
   onCreateAlert,
+  onIngestDocument,
+  onDeleteDocument,
 }) => {
   const [localSubTab, setLocalSubTab] = useState<ResearchSubTab>('security');
   const subTab = activeSubTab ?? localSubTab;
@@ -91,8 +102,15 @@ export const ResearchView: React.FC<ResearchViewProps> = ({
   const [activePresetId, setActivePresetId] = useState<string>('all');
   const [newPresetName, setNewPresetName] = useState('');
 
-  // Filings filter
+  // Filings filter & document vault ingestion
   const [filingsScope, setFilingsScope] = useState<'ALL' | 'SYMBOL'>('ALL');
+  const [docFormOpen, setDocFormOpen] = useState(false);
+  const [docTitle, setDocTitle] = useState('');
+  const [docType, setDocType] = useState<ResearchDocument['docType']>('INTERNAL_MEMO');
+  const [docClass, setDocClass] = useState<Classification>('INTERNAL');
+  const [docLicense, setDocLicense] = useState<LicenseBasis>('AI_RETRIEVABLE');
+  const [docContent, setDocContent] = useState('');
+  const [docMsg, setDocMsg] = useState<string | null>(null);
 
   // Artifact composer & interactive controls
   const [artTitle, setArtTitle] = useState('');
@@ -219,7 +237,7 @@ export const ResearchView: React.FC<ResearchViewProps> = ({
           {(
             [
               ['security', 'Security Intelligence'],
-              ['screener', 'Equity Screener'],
+              ['screener', 'Multi-Asset Screener'],
               ['filings', `News & Filings (${data.documents.length})`],
               ['macro', 'Macro & Watchlist'],
               ['artifacts', `Research Artifacts (${data.artifacts.length})`],
@@ -960,7 +978,134 @@ export const ResearchView: React.FC<ResearchViewProps> = ({
                 {instrument.symbol} Focus
               </button>
             </div>
+            <button
+              type="button"
+              onClick={() => setDocFormOpen((v) => !v)}
+              className="px-3 py-1.5 text-xs font-semibold text-white bg-blue-800 rounded hover:bg-blue-900 inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <FilePlus2 className="w-3.5 h-3.5" /> {docFormOpen ? 'Close Uploader' : 'Ingest Licensed Document'}
+            </button>
           </div>
+
+          {docMsg && (
+            <div role="status" className="px-4 py-2 text-xs bg-emerald-50 border border-emerald-200 text-emerald-800 rounded">
+              {docMsg}
+            </div>
+          )}
+
+          {docFormOpen && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setDocMsg(null);
+                try {
+                  await onIngestDocument({
+                    title: docTitle,
+                    symbol: instrument.symbol,
+                    docType,
+                    classification: docClass,
+                    licenseBasis: docLicense,
+                    content: docContent,
+                  });
+                  setDocMsg(`Malware-scanned, chunked & indexed "${docTitle}" (${docClass} · ${docLicense}).`);
+                  setDocTitle('');
+                  setDocContent('');
+                  setDocFormOpen(false);
+                } catch (err) {
+                  setDocMsg(err instanceof Error ? err.message : 'Document ingestion failed.');
+                }
+              }}
+              className="bg-white border border-slate-200 rounded-md p-5 space-y-3 text-xs"
+            >
+              <div className="font-semibold text-slate-900">
+                Ingest & Vectorize Research Document ({instrument.symbol})
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <div className="sm:col-span-2">
+                  <label htmlFor="doc-title-input" className="block text-[11px] text-slate-500 mb-1">
+                    Document Title
+                  </label>
+                  <input
+                    id="doc-title-input"
+                    type="text"
+                    required
+                    value={docTitle}
+                    onChange={(e) => setDocTitle(e.target.value)}
+                    placeholder={`e.g. ${instrument.symbol} Channel Check & Supply Brief`}
+                    className="w-full px-3 py-1.5 border border-slate-300 rounded"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="doc-class-select" className="block text-[11px] text-slate-500 mb-1">
+                    Classification & Clearance
+                  </label>
+                  <select
+                    id="doc-class-select"
+                    value={docClass}
+                    onChange={(e) => setDocClass(e.target.value as Classification)}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                  >
+                    <option value="INTERNAL">INTERNAL</option>
+                    <option value="CONFIDENTIAL">CONFIDENTIAL</option>
+                    <option value="RESTRICTED">RESTRICTED</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="doc-license-select" className="block text-[11px] text-slate-500 mb-1">
+                    License / AI Indexing Basis
+                  </label>
+                  <select
+                    id="doc-license-select"
+                    value={docLicense}
+                    onChange={(e) => setDocLicense(e.target.value as LicenseBasis)}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                  >
+                    <option value="AI_RETRIEVABLE">AI_RETRIEVABLE (Copilot Indexed)</option>
+                    <option value="INTERNAL_DISPLAY_ONLY">INTERNAL_DISPLAY_ONLY (AI Blocked)</option>
+                    <option value="CLIENT_REPORTABLE">CLIENT_REPORTABLE</option>
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <div>
+                  <label htmlFor="doc-type-select" className="block text-[11px] text-slate-500 mb-1">
+                    Document Type
+                  </label>
+                  <select
+                    id="doc-type-select"
+                    value={docType}
+                    onChange={(e) => setDocType(e.target.value as ResearchDocument['docType'])}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                  >
+                    <option value="INTERNAL_MEMO">INTERNAL_MEMO</option>
+                    <option value="EARNINGS_TRANSCRIPT">EARNINGS_TRANSCRIPT</option>
+                    <option value="FILING">FILING</option>
+                    <option value="MACRO_BRIEF">MACRO_BRIEF</option>
+                  </select>
+                </div>
+                <div className="sm:col-span-3">
+                  <label htmlFor="doc-content-input" className="block text-[11px] text-slate-500 mb-1">
+                    Body Excerpt (Chunked for Retrieval)
+                  </label>
+                  <textarea
+                    id="doc-content-input"
+                    required
+                    rows={2}
+                    value={docContent}
+                    onChange={(e) => setDocContent(e.target.value)}
+                    placeholder="Paste vetted research memo or transcript excerpt..."
+                    className="w-full px-3 py-1.5 border border-slate-300 rounded"
+                  />
+                </div>
+              </div>
+              <button
+                type="submit"
+                className="px-4 py-1.5 text-xs font-semibold text-white bg-emerald-700 rounded hover:bg-emerald-800"
+              >
+                Scan, Chunk & Index Document
+              </button>
+            </form>
+          )}
 
           <div className="space-y-3">
             {visibleDocuments.map((doc) => (
@@ -969,9 +1114,24 @@ export const ResearchView: React.FC<ResearchViewProps> = ({
                   <span>
                     {doc.documentId} · {doc.docType} · {doc.classification} · {doc.publishedAt}
                   </span>
-                  <span className={doc.aiRetrievable ? 'text-emerald-700 font-semibold' : 'text-amber-700 font-semibold'}>
-                    {doc.licenseBasis} · {doc.aiRetrievable ? 'AI_INDEXED' : 'DISPLAY_ONLY'}
-                  </span>
+                  <div className="flex items-center gap-3">
+                    <span className={doc.aiRetrievable ? 'text-emerald-700 font-semibold' : 'text-amber-700 font-semibold'}>
+                      {doc.licenseBasis} · {doc.aiRetrievable ? 'AI_INDEXED' : 'DISPLAY_ONLY'}
+                    </span>
+                    {!data.activeUser.roles.includes('read_only_viewer') && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await onDeleteDocument(doc.documentId);
+                          setDocMsg(`Purged ${doc.documentId} and removed all chunks under 15m deletion SLA.`);
+                        }}
+                        className="text-red-700 hover:underline inline-flex items-center gap-1 font-sans text-[11px]"
+                        title="Remove from vector index within 15m deletion SLA"
+                      >
+                        <Trash2 className="w-3 h-3" /> Purge
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <div className="flex items-center gap-2">
                   <FileText className="w-4 h-4 text-blue-800 shrink-0" />
@@ -1047,18 +1207,18 @@ export const ResearchView: React.FC<ResearchViewProps> = ({
                     <tr className="border-b border-slate-200 text-[11px] font-sans text-slate-500">
                       <th className="py-1.5 px-2">Tenor</th>
                       <th className="py-1.5 px-2 text-right">Spot (%)</th>
-                      <th className="py-1.5 px-2 text-right">Prior Mo</th>
+                      <th className="py-1.5 px-2 text-right">Prior Close</th>
                       <th className="py-1.5 px-2 text-right">Chg (bps)</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {data.yieldCurve.map((pt) => {
-                      const chgBps = Math.round((pt.yieldPct - pt.priorMonthPct) * 100);
+                      const chgBps = pt.changeBps;
                       return (
                         <tr key={pt.tenor}>
                           <td className="py-1.5 px-2 font-semibold text-slate-800">{pt.tenor}</td>
                           <td className="py-1.5 px-2 text-right text-blue-800 font-semibold">{pt.yieldPct.toFixed(2)}%</td>
-                          <td className="py-1.5 px-2 text-right text-slate-500">{pt.priorMonthPct.toFixed(2)}%</td>
+                          <td className="py-1.5 px-2 text-right text-slate-500">{pt.priorDayPct.toFixed(2)}%</td>
                           <td className={`py-1.5 px-2 text-right ${chgBps >= 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
                             {chgBps >= 0 ? `+${chgBps}` : chgBps}
                           </td>

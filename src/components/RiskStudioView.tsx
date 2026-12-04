@@ -22,6 +22,7 @@ interface RiskStudioViewProps {
       ratesBps: number;
       techGrowthPct: number;
       creditSpreadBps?: number;
+      physicalRiskPct?: number;
       usdFxPct: number;
       volatilityPts?: number;
       inflationBps?: number;
@@ -67,6 +68,7 @@ export const RiskStudioView: React.FC<RiskStudioViewProps> = ({
   const [customVolPts, setCustomVolPts] = useState(12);
   const [customInflationBps, setCustomInflationBps] = useState(80);
   const [customLiquidityPct, setCustomLiquidityPct] = useState(1.2);
+  const [customPhysicalPct, setCustomPhysicalPct] = useState(-5);
   const [scenarioOutput, setScenarioOutput] = useState<{
     currentResult: ScenarioRunResult;
     historicalResult: ScenarioRunResult;
@@ -109,6 +111,7 @@ export const RiskStudioView: React.FC<RiskStudioViewProps> = ({
                 ratesBps: customRates,
                 techGrowthPct: customTech / 100,
                 creditSpreadBps: customCreditBps,
+                physicalRiskPct: customPhysicalPct / 100,
                 usdFxPct: customFxPct / 100,
                 volatilityPts: customVolPts,
                 inflationBps: customInflationBps,
@@ -360,6 +363,11 @@ export const RiskStudioView: React.FC<RiskStudioViewProps> = ({
               </div>
               <div className="font-semibold text-slate-900 mt-1">{s.name}</div>
               <div className="text-[11px] text-slate-600 mt-1">{s.description}</div>
+              {s.climateProvider && (
+                <div className="text-[10px] font-mono text-emerald-800 mt-1.5">
+                  Provider: {s.climateProvider}
+                </div>
+              )}
             </button>
           ))}
           <button
@@ -374,7 +382,7 @@ export const RiskStudioView: React.FC<RiskStudioViewProps> = ({
             <div className="font-mono text-[10px] text-slate-500">CUSTOM · scv_custom</div>
             <div className="font-semibold text-slate-900 mt-1">Custom Factor Shocks</div>
             <div className="text-[11px] text-slate-600 mt-1">
-              Parameterize equity, rates (bps), and tech growth shocks directly.
+              Parameterize 8 factor shocks: equity, rates, tech, credit, FX, vol, inflation, and liquidity.
             </div>
           </button>
         </div>
@@ -499,6 +507,21 @@ export const RiskStudioView: React.FC<RiskStudioViewProps> = ({
                 className="w-full"
               />
             </div>
+            <div>
+              <label htmlFor="shock-physical" className="block font-medium text-slate-700 mb-1">
+                Climate Physical Hazard: {customPhysicalPct}%
+              </label>
+              <input
+                id="shock-physical"
+                type="range"
+                min={-15}
+                max={0}
+                step={0.5}
+                value={customPhysicalPct}
+                onChange={(e) => setCustomPhysicalPct(Number(e.target.value))}
+                className="w-full"
+              />
+            </div>
           </div>
         )}
 
@@ -611,6 +634,13 @@ export const RiskStudioView: React.FC<RiskStudioViewProps> = ({
                   </div>
                 ))}
               </div>
+            </div>
+
+            <div className="bg-slate-50 border border-slate-200 rounded p-3 text-[11px] text-slate-600 space-y-0.5">
+              <div className="font-semibold text-slate-800">Scenario Provenance & Assumptions</div>
+              {scenarioOutput.currentResult.assumptions.map((a, idx) => (
+                <div key={idx}>· {a}</div>
+              ))}
             </div>
           </div>
         )}

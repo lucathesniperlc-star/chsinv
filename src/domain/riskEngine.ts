@@ -200,6 +200,15 @@ export function runStressScenario(
         ? scenario.shocks.carbonTaxPct * 0.35
         : scenario.shocks.carbonTaxPct * 0.25
       : 0;
+    const physicalRiskPenalty = scenario.shocks.physicalRiskPct
+      ? isFixedIncome
+        ? scenario.shocks.physicalRiskPct * 0.1
+        : pos.country === 'TW' || pos.country === 'JP' || pos.sector === 'Energy'
+        ? scenario.shocks.physicalRiskPct * 1.35
+        : pos.sector === 'Information Technology' || pos.sector === 'Consumer Discretionary'
+        ? scenario.shocks.physicalRiskPct * 0.75
+        : scenario.shocks.physicalRiskPct * 0.3
+      : 0;
     const volShockPct = scenario.shocks.volatilityPts
       ? -(scenario.shocks.volatilityPts / 10) * Math.max(0, ins.factorLoadings.marketBeta - 0.85) * 0.024
       : 0;
@@ -220,6 +229,7 @@ export function runStressScenario(
       fxShockPct +
       creditShockPct +
       carbonPenalty +
+      physicalRiskPenalty +
       volShockPct +
       inflationShockPct +
       liquidityShockPct;
@@ -235,6 +245,15 @@ export function runStressScenario(
 
   contributors.sort((a, b) => Math.abs(b.contribution) - Math.abs(a.contribution));
 
+  const assumptions = [
+    'Multi-asset revaluation across equity beta, tech growth, modified duration/OAS, credit spread, climate transition/physical, volatility, inflation, liquidity & FX',
+    'No intraday stop-loss or dynamic hedging assumed',
+    `Scenario version ${scenario.scenarioVersionId} · Model ${modelVersionId}`,
+  ];
+  if (scenario.climateProvider) {
+    assumptions.push(`Pluggable Climate Provider: ${scenario.climateProvider}`);
+  }
+
   return {
     riskResultId: `rr_scen_${snapshot.portfolioId}_${scenario.scenarioVersionId}`,
     portfolioId: snapshot.portfolioId,
@@ -246,11 +265,7 @@ export function runStressScenario(
     stressPnlPct: Number((totalStressPnl / snapshot.totalMarketValue).toFixed(4)),
     postShockNav: Number((snapshot.totalMarketValue + totalStressPnl).toFixed(2)),
     topContributors: contributors.slice(0, 6),
-    assumptions: [
-      'Multi-asset revaluation across equity beta, tech growth, modified duration/OAS, credit spread, volatility, inflation, liquidity & FX',
-      'No intraday stop-loss or dynamic hedging assumed',
-      `Scenario version ${scenario.scenarioVersionId} · Model ${modelVersionId}`,
-    ],
+    assumptions,
     reproducible: true,
   };
 }
@@ -701,7 +716,7 @@ export function computePreTradeTca(
 
     const spreadBps = ins?.assetClass === 'FIXED_INCOME' ? 4.5 : ins?.assetClass === 'ETF' ? 1.2 : 2.1;
     const impactBps = Math.min(48, Math.sqrt(Math.max(0.0001, pctAdv)) * 115 * mult.impact);
-    const timingBps = (ins?.factorLoadings.marketBeta ?? 1) * 3.8 * mult.timing;
+    const timingBps = Math.max(0.25, Math.abs(ins?.factorLoadings.marketBeta ?? 1)) * 3.8 * mult.timing;
 
     totalNotionalUsd += notional;
     weightedSpreadBps += notional * spreadBps;

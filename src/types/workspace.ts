@@ -1,4 +1,5 @@
 import {
+  AiEvaluationReport,
   ApprovalItem,
   AttributionResult,
   AuditEvent,
@@ -91,6 +92,7 @@ export interface WorkspaceData {
   privateCreditDeals: PrivateCreditDeal[];
   authSession: AuthSessionInfo;
   observability: ObservabilitySnapshot;
+  aiEvalReport: AiEvaluationReport;
 }
 
 export type WorkspaceTab =
