@@ -21,7 +21,11 @@ interface RiskStudioViewProps {
       equityPct: number;
       ratesBps: number;
       techGrowthPct: number;
+      creditSpreadBps?: number;
       usdFxPct: number;
+      volatilityPts?: number;
+      inflationBps?: number;
+      liquidityHaircutPct?: number;
     };
     includeProposedProposal: boolean;
   }) => Promise<{
@@ -58,6 +62,11 @@ export const RiskStudioView: React.FC<RiskStudioViewProps> = ({
   const [customEquity, setCustomEquity] = useState(-10);
   const [customRates, setCustomRates] = useState(150);
   const [customTech, setCustomTech] = useState(-15);
+  const [customCreditBps, setCustomCreditBps] = useState(110);
+  const [customFxPct, setCustomFxPct] = useState(2.5);
+  const [customVolPts, setCustomVolPts] = useState(12);
+  const [customInflationBps, setCustomInflationBps] = useState(80);
+  const [customLiquidityPct, setCustomLiquidityPct] = useState(1.2);
   const [scenarioOutput, setScenarioOutput] = useState<{
     currentResult: ScenarioRunResult;
     historicalResult: ScenarioRunResult;
@@ -99,7 +108,11 @@ export const RiskStudioView: React.FC<RiskStudioViewProps> = ({
                 equityPct: customEquity / 100,
                 ratesBps: customRates,
                 techGrowthPct: customTech / 100,
-                usdFxPct: 0.02,
+                creditSpreadBps: customCreditBps,
+                usdFxPct: customFxPct / 100,
+                volatilityPts: customVolPts,
+                inflationBps: customInflationBps,
+                liquidityHaircutPct: customLiquidityPct / 100,
               }
             : undefined,
         includeProposedProposal: includeProposed && Boolean(activeProposal),
@@ -367,7 +380,7 @@ export const RiskStudioView: React.FC<RiskStudioViewProps> = ({
         </div>
 
         {selectedScenarioId === 'scv_custom' && (
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-slate-50 border border-slate-200 rounded p-4 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 bg-slate-50 border border-slate-200 rounded p-4 text-xs">
             <div>
               <label htmlFor="shock-eq" className="block font-medium text-slate-700 mb-1">
                 Market Equity Shock: {customEquity}%
@@ -375,7 +388,7 @@ export const RiskStudioView: React.FC<RiskStudioViewProps> = ({
               <input
                 id="shock-eq"
                 type="range"
-                min={-30}
+                min={-35}
                 max={20}
                 value={customEquity}
                 onChange={(e) => setCustomEquity(Number(e.target.value))}
@@ -399,7 +412,7 @@ export const RiskStudioView: React.FC<RiskStudioViewProps> = ({
             </div>
             <div>
               <label htmlFor="shock-tech" className="block font-medium text-slate-700 mb-1">
-                Tech Growth Factor Shock: {customTech}%
+                Tech Growth Factor: {customTech}%
               </label>
               <input
                 id="shock-tech"
@@ -408,6 +421,81 @@ export const RiskStudioView: React.FC<RiskStudioViewProps> = ({
                 max={25}
                 value={customTech}
                 onChange={(e) => setCustomTech(Number(e.target.value))}
+                className="w-full"
+              />
+            </div>
+            <div>
+              <label htmlFor="shock-credit" className="block font-medium text-slate-700 mb-1">
+                Credit Spread Widening: +{customCreditBps} bps
+              </label>
+              <input
+                id="shock-credit"
+                type="range"
+                min={-50}
+                max={350}
+                step={10}
+                value={customCreditBps}
+                onChange={(e) => setCustomCreditBps(Number(e.target.value))}
+                className="w-full"
+              />
+            </div>
+            <div>
+              <label htmlFor="shock-fx" className="block font-medium text-slate-700 mb-1">
+                USD FX Appreciation: {customFxPct > 0 ? `+${customFxPct}` : customFxPct}%
+              </label>
+              <input
+                id="shock-fx"
+                type="range"
+                min={-10}
+                max={12}
+                step={0.5}
+                value={customFxPct}
+                onChange={(e) => setCustomFxPct(Number(e.target.value))}
+                className="w-full"
+              />
+            </div>
+            <div>
+              <label htmlFor="shock-vol" className="block font-medium text-slate-700 mb-1">
+                Volatility Spike: +{customVolPts} VIX pts
+              </label>
+              <input
+                id="shock-vol"
+                type="range"
+                min={0}
+                max={40}
+                step={2}
+                value={customVolPts}
+                onChange={(e) => setCustomVolPts(Number(e.target.value))}
+                className="w-full"
+              />
+            </div>
+            <div>
+              <label htmlFor="shock-inflation" className="block font-medium text-slate-700 mb-1">
+                Inflation Shock: +{customInflationBps} bps
+              </label>
+              <input
+                id="shock-inflation"
+                type="range"
+                min={-100}
+                max={250}
+                step={10}
+                value={customInflationBps}
+                onChange={(e) => setCustomInflationBps(Number(e.target.value))}
+                className="w-full"
+              />
+            </div>
+            <div>
+              <label htmlFor="shock-liq" className="block font-medium text-slate-700 mb-1">
+                Liquidity Haircut: {customLiquidityPct.toFixed(1)}%
+              </label>
+              <input
+                id="shock-liq"
+                type="range"
+                min={0}
+                max={5}
+                step={0.2}
+                value={customLiquidityPct}
+                onChange={(e) => setCustomLiquidityPct(Number(e.target.value))}
                 className="w-full"
               />
             </div>

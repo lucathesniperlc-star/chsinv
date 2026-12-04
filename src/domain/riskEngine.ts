@@ -4,6 +4,7 @@ import {
   AttributionEffect,
   AttributionLevel,
   AttributionResult,
+  ExecutionAlgo,
   Instrument,
   MarketQuote,
   OptimizationConstraints,
@@ -13,6 +14,7 @@ import {
   RiskResult,
   ScenarioRunResult,
   StressScenario,
+  TcaEstimate,
   WhatIfTrade,
 } from './types';
 
@@ -180,11 +182,16 @@ export function runStressScenario(
     const ins = insMap.get(pos.symbol);
     if (!ins) continue;
 
-    // Linear factor shock revaluation across beta, tech growth, rates, FX, credit spreads, and carbon tax
-    const ratesShockPct = (scenario.shocks.ratesBps / 100) * 0.028 * ins.factorLoadings.usdRates;
+    // Full multi-asset shock revaluation (including Modified Duration & OAS for Fixed Income, Volatility, Inflation & Liquidity haircut)
+    const isFixedIncome = ins.assetClass === 'FIXED_INCOME' && ins.fixedIncome;
+    const ratesShockPct = isFixedIncome
+      ? -(ins.fixedIncome!.modifiedDuration * (scenario.shocks.ratesBps / 10000))
+      : (scenario.shocks.ratesBps / 100) * 0.028 * ins.factorLoadings.usdRates;
     const fxShockPct = ins.currency !== snapshot.baseCurrency ? -scenario.shocks.usdFxPct : 0;
     const creditShockPct = scenario.shocks.creditSpreadBps
-      ? -(scenario.shocks.creditSpreadBps / 100) * Math.max(0.2, 1.0 - ins.factorLoadings.quality * 0.5) * 0.025
+      ? isFixedIncome
+        ? -(ins.fixedIncome!.modifiedDuration * (scenario.shocks.creditSpreadBps / 10000) * (ins.fixedIncome!.oasBps > 0 ? 1.15 : 0.2))
+        : -(scenario.shocks.creditSpreadBps / 100) * Math.max(0.2, 1.0 - ins.factorLoadings.quality * 0.5) * 0.025
       : 0;
     const carbonPenalty = scenario.shocks.carbonTaxPct
       ? pos.sector === 'Energy'
@@ -193,14 +200,29 @@ export function runStressScenario(
         ? scenario.shocks.carbonTaxPct * 0.35
         : scenario.shocks.carbonTaxPct * 0.25
       : 0;
+    const volShockPct = scenario.shocks.volatilityPts
+      ? -(scenario.shocks.volatilityPts / 10) * Math.max(0, ins.factorLoadings.marketBeta - 0.85) * 0.024
+      : 0;
+    const inflationShockPct = scenario.shocks.inflationBps
+      ? isFixedIncome
+        ? -(ins.fixedIncome!.modifiedDuration * 0.55 * (scenario.shocks.inflationBps / 10000))
+        : -(scenario.shocks.inflationBps / 100) * (pos.sector === 'Energy' ? -0.014 : 0.011)
+      : 0;
+    const liquidityShockPct = scenario.shocks.liquidityHaircutPct
+      ? -(scenario.shocks.liquidityHaircutPct * Math.min(2.5, Math.max(0.15, pos.daysToLiquidate)))
+      : 0;
 
     const posShockReturn =
-      ins.factorLoadings.marketBeta * scenario.shocks.equityPct +
+      (isFixedIncome ? 0.08 * ins.factorLoadings.marketBeta : ins.factorLoadings.marketBeta) *
+        scenario.shocks.equityPct +
       ins.factorLoadings.techGrowth * scenario.shocks.techGrowthPct * 0.55 +
       ratesShockPct +
       fxShockPct +
       creditShockPct +
-      carbonPenalty;
+      carbonPenalty +
+      volShockPct +
+      inflationShockPct +
+      liquidityShockPct;
 
     const pnl = pos.marketValueBase * posShockReturn;
     totalStressPnl += pnl;
@@ -225,7 +247,7 @@ export function runStressScenario(
     postShockNav: Number((snapshot.totalMarketValue + totalStressPnl).toFixed(2)),
     topContributors: contributors.slice(0, 6),
     assumptions: [
-      'Full factor-sensitivity revaluation across equity beta, tech growth, rates, credit spread, carbon tax, and FX',
+      'Multi-asset revaluation across equity beta, tech growth, modified duration/OAS, credit spread, volatility, inflation, liquidity & FX',
       'No intraday stop-loss or dynamic hedging assumed',
       `Scenario version ${scenario.scenarioVersionId} · Model ${modelVersionId}`,
     ],
@@ -254,8 +276,28 @@ export function computeAttribution(
     snapshot.positions.reduce((acc, p) => acc + p.marketValueBase, 0)
   );
 
-  const getKey = (item: { sector: string; country: string; currency: string }) =>
-    level === 'sector' ? item.sector : level === 'country' ? item.country : item.currency;
+  const getFactorTilt = (sector: string, symbol?: string): string => {
+    const s = (symbol ?? '').toUpperCase();
+    if (s === 'US10Y' || s === 'IGCORP29' || sector === 'Sovereign Rates' || sector === 'Corporate Credit (IG)') {
+      return 'Duration & IG Credit';
+    }
+    if (s === 'NVDA' || s === 'TSM' || s === 'ASML' || s === 'QQQ' || sector === 'Information Technology') {
+      return 'AI Growth & High Beta';
+    }
+    if (s === 'LLY' || s === 'AAPL' || s === 'MSFT' || sector === 'Health Care') {
+      return 'Quality & Earnings Momentum';
+    }
+    return 'Value & Real Asset Cashflow';
+  };
+
+  const getKey = (item: { sector: string; country: string; currency: string; symbol?: string }) =>
+    level === 'sector'
+      ? item.sector
+      : level === 'country'
+      ? item.country
+      : level === 'currency'
+      ? item.currency
+      : getFactorTilt(item.sector, item.symbol);
 
   const portGroups = new Map<string, { weight: number; weightedRet: number; weightedFx: number }>();
   for (const pos of snapshot.positions) {
@@ -622,4 +664,89 @@ export function optimizePortfolioRebalance(
     rationale,
   };
 }
+
+const ALGO_MULTIPLIER: Record<ExecutionAlgo, { impact: number; timing: number }> = {
+  VWAP: { impact: 1.0, timing: 1.0 },
+  TWAP: { impact: 0.92, timing: 1.15 },
+  IS_ARRIVAL: { impact: 1.18, timing: 0.65 },
+  LIQUIDITY_SEEK: { impact: 0.85, timing: 0.9 },
+};
+
+export function computePreTradeTca(
+  trades: WhatIfTrade[],
+  instruments: Instrument[],
+  quotes: Record<string, MarketQuote>,
+  fxRates: Record<string, number>,
+  broker = 'Goldman Sachs Electronic (GSET)',
+  algo: ExecutionAlgo = 'VWAP'
+): TcaEstimate {
+  const insMap = new Map(instruments.map((i) => [i.symbol, i]));
+  const mult = ALGO_MULTIPLIER[algo] ?? ALGO_MULTIPLIER.VWAP;
+
+  let totalNotionalUsd = 0;
+  let weightedSpreadBps = 0;
+  let weightedImpactBps = 0;
+  let weightedTimingBps = 0;
+  let maxParticipationPct = 0;
+
+  for (const tr of trades) {
+    const ins = insMap.get(tr.symbol);
+    const q = quotes[tr.symbol];
+    const px = tr.limitPrice > 0 ? tr.limitPrice : q?.price ?? 0;
+    const fx = fxRates[ins?.currency ?? 'USD'] ?? 1;
+    const notional = tr.quantity * px * fx;
+    const adv = Math.max(10000, ins?.advShares ?? 5000000);
+    const pctAdv = tr.quantity / adv;
+    maxParticipationPct = Math.max(maxParticipationPct, pctAdv * 100);
+
+    const spreadBps = ins?.assetClass === 'FIXED_INCOME' ? 4.5 : ins?.assetClass === 'ETF' ? 1.2 : 2.1;
+    const impactBps = Math.min(48, Math.sqrt(Math.max(0.0001, pctAdv)) * 115 * mult.impact);
+    const timingBps = (ins?.factorLoadings.marketBeta ?? 1) * 3.8 * mult.timing;
+
+    totalNotionalUsd += notional;
+    weightedSpreadBps += notional * spreadBps;
+    weightedImpactBps += notional * impactBps;
+    weightedTimingBps += notional * timingBps;
+  }
+
+  const denom = Math.max(1, totalNotionalUsd);
+  const spreadBps = Number((weightedSpreadBps / denom).toFixed(2));
+  const marketImpactBps = Number((weightedImpactBps / denom).toFixed(2));
+  const timingRiskBps = Number((weightedTimingBps / denom).toFixed(2));
+  const totalCostBps = Number((spreadBps + marketImpactBps + timingRiskBps).toFixed(2));
+  const totalCostUsd = Number(((totalNotionalUsd * totalCostBps) / 10000).toFixed(2));
+
+  return {
+    estimateId: `tca_${algo.toLowerCase()}_${Math.round(totalNotionalUsd)}`,
+    totalNotionalUsd: Number(totalNotionalUsd.toFixed(2)),
+    spreadBps,
+    marketImpactBps,
+    timingRiskBps,
+    totalCostBps,
+    totalCostUsd,
+    algo,
+    broker,
+    participationPct: Number(maxParticipationPct.toFixed(2)),
+  };
+}
+
+export function buildFix44Messages(
+  portfolioId: string,
+  proposalId: string,
+  trades: WhatIfTrade[],
+  broker: string,
+  algo: ExecutionAlgo,
+  sendingTimeIso = new Date().toISOString()
+): string[] {
+  const fixTime = sendingTimeIso.replace(/[-:]/g, '').slice(0, 15).replace('T', '-');
+  const brokerTag = broker.split('(')[1]?.replace(')', '') || 'GSET';
+  return trades.map((t, idx) => {
+    const clOrdId = `${proposalId}_${idx + 1}`;
+    const sideCode = t.side === 'BUY' ? '1' : '2';
+    const body = `35=D|49=CS_OMS|56=${brokerTag}|34=${idx + 1}|52=${fixTime}|1=${portfolioId.toUpperCase()}|11=${clOrdId}|55=${t.symbol}|54=${sideCode}|38=${t.quantity}|40=2|44=${t.limitPrice.toFixed(2)}|59=0|847=${algo}`;
+    const checksum = String(body.split('').reduce((s, c) => s + c.charCodeAt(0), 0) % 256).padStart(3, '0');
+    return `8=FIX.4.4|9=${body.length}|${body}|10=${checksum}|`;
+  });
+}
+
 

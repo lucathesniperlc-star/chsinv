@@ -1,10 +1,10 @@
-import React, { useMemo, useState } from 'react';
-import { BellPlus, BookmarkPlus, CheckCircle2, FileText, GitCommitHorizontal, MessageSquarePlus, Search } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { BellPlus, BookmarkPlus, CheckCircle2, FileText, GitCommitHorizontal, MessageSquarePlus, Radio, Search } from 'lucide-react';
 import { generateOhlcvHistory } from '../domain/seedData';
 import { resolveSecurityQuery } from '../domain/policyEngine';
 import { EntitledPortfolioItem, WorkspaceData } from '../types/workspace';
 import { formatCurrency, formatDateTime, formatPct } from '../utils/formatters';
-import { MacroSparkChart, OhlcvAreaChart } from './Charts';
+import { MacroSparkChart, OhlcvAreaChart, YieldCurveChart } from './Charts';
 
 import { WatchlistAlert } from '../domain/types';
 
@@ -67,8 +67,22 @@ export const ResearchView: React.FC<ResearchViewProps> = ({
   };
   const [query, setQuery] = useState('');
   const [chartDays, setChartDays] = useState<30 | 90>(90);
+  const [liveStreamOn, setLiveStreamOn] = useState(false);
+  const [streamTickOffset, setStreamTickOffset] = useState(0);
+
+  useEffect(() => {
+    if (!liveStreamOn) {
+      setStreamTickOffset(0);
+      return;
+    }
+    const timer = setInterval(() => {
+      setStreamTickOffset((prev) => ((prev + 1) % 7) - 3);
+    }, 250);
+    return () => clearInterval(timer);
+  }, [liveStreamOn]);
 
   // Screener filters & saved presets
+  const [assetClassFilter, setAssetClassFilter] = useState('ALL');
   const [sectorFilter, setSectorFilter] = useState('ALL');
   const [ratingFilter, setRatingFilter] = useState('ALL');
   const [minMargin, setMinMargin] = useState<number>(0);
@@ -129,6 +143,7 @@ export const ResearchView: React.FC<ResearchViewProps> = ({
 
   const sectors = Array.from(new Set(data.instruments.map((i) => i.sector)));
   const screenerRows = data.instruments.filter((i) => {
+    if (assetClassFilter !== 'ALL' && i.assetClass !== assetClassFilter) return false;
     if (sectorFilter !== 'ALL' && i.sector !== sectorFilter) return false;
     if (ratingFilter !== 'ALL' && i.consensusRating !== ratingFilter) return false;
     if (minMargin > 0 && i.grossMargin < minMargin) return false;
@@ -287,9 +302,27 @@ export const ResearchView: React.FC<ResearchViewProps> = ({
                 </div>
               </div>
 
-              <div className="text-right">
-                <div className="text-2xl font-semibold font-mono tabular-nums text-slate-900">
-                  {formatCurrency(quote.price, quote.currency)}
+              <div className="text-right space-y-1">
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    aria-pressed={liveStreamOn}
+                    onClick={() => setLiveStreamOn((p) => !p)}
+                    className={`px-2 py-0.5 text-[10px] font-mono rounded border inline-flex items-center gap-1 whitespace-nowrap ${
+                      liveStreamOn
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-800 font-semibold'
+                        : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Radio className="w-3 h-3" />
+                    {liveStreamOn ? 'Live Stream 250ms: ON' : 'Live 250ms Quote'}
+                  </button>
+                  <div className="text-2xl font-semibold font-mono tabular-nums text-slate-900">
+                    {formatCurrency(
+                      liveStreamOn ? quote.price * (1 + streamTickOffset * 0.0002) : quote.price,
+                      quote.currency
+                    )}
+                  </div>
                 </div>
                 <div
                   className={`text-xs font-mono tabular-nums font-medium ${
@@ -302,43 +335,84 @@ export const ResearchView: React.FC<ResearchViewProps> = ({
               </div>
             </div>
 
-            {/* Key Valuation & Fundamental Strip */}
-            <div className="grid grid-cols-2 sm:grid-cols-6 gap-4 pt-4 mt-4 border-t border-slate-100 text-xs">
-              <div>
-                <div className="text-slate-500">Market Cap</div>
-                <div className="font-mono tabular-nums font-semibold text-slate-900 mt-0.5">
-                  ${instrument.marketCapBn.toLocaleString()}B
+            {/* Key Valuation & Fundamental Strip (adapts for Fixed Income vs Equity/Multi-Asset) */}
+            {instrument.fixedIncome ? (
+              <div className="grid grid-cols-2 sm:grid-cols-6 gap-4 pt-4 mt-4 border-t border-slate-100 text-xs">
+                <div>
+                  <div className="text-slate-500">Yield to Maturity</div>
+                  <div className="font-mono tabular-nums font-semibold text-blue-800 mt-0.5">
+                    {instrument.fixedIncome.ytmPct.toFixed(2)}%
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-500">Modified Duration</div>
+                  <div className="font-mono tabular-nums font-semibold text-slate-900 mt-0.5">
+                    {instrument.fixedIncome.modifiedDuration.toFixed(2)} yrs
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-500">Credit OAS</div>
+                  <div className="font-mono tabular-nums font-semibold text-slate-900 mt-0.5">
+                    {instrument.fixedIncome.oasBps} bps
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-500">Coupon Rate</div>
+                  <div className="font-mono tabular-nums font-semibold text-slate-900 mt-0.5">
+                    {instrument.fixedIncome.couponPct.toFixed(2)}%
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-500">Credit Rating</div>
+                  <div className="font-mono font-semibold text-emerald-700 mt-0.5">
+                    {instrument.fixedIncome.creditRating}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-500">Maturity Date</div>
+                  <div className="font-mono tabular-nums font-semibold text-slate-900 mt-0.5">
+                    {instrument.fixedIncome.maturityDate}
+                  </div>
                 </div>
               </div>
-              <div>
-                <div className="text-slate-500">P/E Ratio</div>
-                <div className="font-mono tabular-nums font-semibold text-slate-900 mt-0.5">
-                  {instrument.peRatio ? `${instrument.peRatio.toFixed(1)}x` : 'N/A'}
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-6 gap-4 pt-4 mt-4 border-t border-slate-100 text-xs">
+                <div>
+                  <div className="text-slate-500">Market Cap</div>
+                  <div className="font-mono tabular-nums font-semibold text-slate-900 mt-0.5">
+                    ${instrument.marketCapBn.toLocaleString()}B
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-500">P/E Ratio</div>
+                  <div className="font-mono tabular-nums font-semibold text-slate-900 mt-0.5">
+                    {instrument.peRatio ? `${instrument.peRatio.toFixed(1)}x` : 'N/A'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-500">Rev Growth YoY</div>
+                  <div className="font-mono tabular-nums font-semibold text-emerald-700 mt-0.5">
+                    {formatPct(instrument.revenueGrowthYoY, true)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-500">Gross Margin</div>
+                  <div className="font-mono tabular-nums font-semibold text-slate-900 mt-0.5">
+                    {formatPct(instrument.grossMargin)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-500">Consensus</div>
+                  <div className="font-semibold text-blue-800 mt-0.5">{instrument.consensusRating}</div>
+                </div>
+                <div>
+                  <div className="text-slate-500">Target Price</div>
+                  <div className="font-mono tabular-nums font-semibold text-slate-900 mt-0.5">
+                    {instrument.priceTarget ? formatCurrency(instrument.priceTarget, quote.currency) : 'N/A'}
+                  </div>
                 </div>
               </div>
-              <div>
-                <div className="text-slate-500">Rev Growth YoY</div>
-                <div className="font-mono tabular-nums font-semibold text-emerald-700 mt-0.5">
-                  {formatPct(instrument.revenueGrowthYoY, true)}
-                </div>
-              </div>
-              <div>
-                <div className="text-slate-500">Gross Margin</div>
-                <div className="font-mono tabular-nums font-semibold text-slate-900 mt-0.5">
-                  {formatPct(instrument.grossMargin)}
-                </div>
-              </div>
-              <div>
-                <div className="text-slate-500">Consensus</div>
-                <div className="font-semibold text-blue-800 mt-0.5">{instrument.consensusRating}</div>
-              </div>
-              <div>
-                <div className="text-slate-500">Target Price</div>
-                <div className="font-mono tabular-nums font-semibold text-slate-900 mt-0.5">
-                  {instrument.priceTarget ? formatCurrency(instrument.priceTarget, quote.currency) : 'N/A'}
-                </div>
-              </div>
-            </div>
+            )}
           </div>
 
           {/* OHLCV Chart + Portfolio Exposure Impact */}
@@ -708,9 +782,26 @@ export const ResearchView: React.FC<ResearchViewProps> = ({
           <div className="px-5 py-3.5 border-b border-slate-200 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <h2 className="text-sm font-semibold text-slate-900">
-                Public Equity & ETF Screener ({screenerRows.length} matches)
+                Multi-Asset Security Screener ({screenerRows.length} matches)
               </h2>
               <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={assetClassFilter}
+                  onChange={(e) => {
+                    setAssetClassFilter(e.target.value);
+                    setActivePresetId('');
+                  }}
+                  aria-label="Filter screener by asset class"
+                  className="px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white"
+                >
+                  <option value="ALL">All Asset Classes</option>
+                  <option value="EQUITY">Equity</option>
+                  <option value="ETF">ETF</option>
+                  <option value="FIXED_INCOME">Fixed Income</option>
+                  <option value="INDEX">Index</option>
+                  <option value="COMMODITY">Commodity</option>
+                  <option value="CRYPTO">Crypto</option>
+                </select>
                 <select
                   value={sectorFilter}
                   onChange={(e) => {
@@ -921,6 +1012,63 @@ export const ResearchView: React.FC<ResearchViewProps> = ({
                 <MacroSparkChart history={m.history} unit={m.unit} />
               </div>
             ))}
+          </div>
+
+          {/* US Treasury Yield Curve */}
+          <div className="bg-white border border-slate-200 rounded-md p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">
+                  U.S. Treasury Benchmark Yield Curve (3M – 30Y)
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Spot sovereign curve vs prior month-end · Used for Fixed Income duration shock & discount rate attribution
+                </p>
+              </div>
+              <span className="text-xs font-mono text-slate-600">
+                2s10s Spread:{' '}
+                <strong className="text-emerald-700">
+                  +{Math.round(
+                    ((data.yieldCurve.find((y) => y.tenor === '10Y')?.yieldPct ?? 4.18) -
+                      (data.yieldCurve.find((y) => y.tenor === '2Y')?.yieldPct ?? 4.12)) *
+                      100
+                  )}{' '}
+                  bps
+                </strong>
+              </span>
+            </div>
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
+              <div className="lg:col-span-7">
+                <YieldCurveChart points={data.yieldCurve} />
+              </div>
+              <div className="lg:col-span-5 overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs font-mono tabular-nums">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-[11px] font-sans text-slate-500">
+                      <th className="py-1.5 px-2">Tenor</th>
+                      <th className="py-1.5 px-2 text-right">Spot (%)</th>
+                      <th className="py-1.5 px-2 text-right">Prior Mo</th>
+                      <th className="py-1.5 px-2 text-right">Chg (bps)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {data.yieldCurve.map((pt) => {
+                      const chgBps = Math.round((pt.yieldPct - pt.priorMonthPct) * 100);
+                      return (
+                        <tr key={pt.tenor}>
+                          <td className="py-1.5 px-2 font-semibold text-slate-800">{pt.tenor}</td>
+                          <td className="py-1.5 px-2 text-right text-blue-800 font-semibold">{pt.yieldPct.toFixed(2)}%</td>
+                          <td className="py-1.5 px-2 text-right text-slate-500">{pt.priorMonthPct.toFixed(2)}%</td>
+                          <td className={`py-1.5 px-2 text-right ${chgBps >= 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
+                            {chgBps >= 0 ? `+${chgBps}` : chgBps}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </div>
 
           <div className="bg-white border border-slate-200 rounded-md">

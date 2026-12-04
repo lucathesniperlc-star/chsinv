@@ -2,6 +2,7 @@ import {
   ApprovalItem,
   AttributionResult,
   AuditEvent,
+  AuthSessionInfo,
   BreachEvent,
   ComplianceCheckResult,
   ComplianceRule,
@@ -13,9 +14,14 @@ import {
   MacroSeries,
   MarketQuote,
   ModelRegistryEntry,
+  ObservabilitySnapshot,
+  OmsDispatchReceipt,
   Portfolio,
   PortfolioSnapshot,
   PortfolioTransaction,
+  PrivateCashflowEvent,
+  PrivateCreditDeal,
+  PrivateFund,
   RebalanceProposal,
   ResearchArtifact,
   ResearchDocument,
@@ -26,6 +32,7 @@ import {
   TaxLot,
   UserPersona,
   WatchlistAlert,
+  YieldCurvePoint,
 } from '../domain/types';
 
 export interface EntitledPortfolioItem {
@@ -58,10 +65,12 @@ export interface WorkspaceData {
   instruments: Instrument[];
   quotes: Record<string, MarketQuote>;
   fxRates: Record<string, number>;
+  yieldCurve: YieldCurvePoint[];
   scenarios: StressScenario[];
   complianceRules: ComplianceRule[];
   breaches: BreachEvent[];
   proposals: RebalanceProposal[];
+  omsReceipts: OmsDispatchReceipt[];
   documents: ResearchDocument[];
   artifacts: ResearchArtifact[];
   alerts: WatchlistAlert[];
@@ -77,11 +86,17 @@ export interface WorkspaceData {
   modelRegistry: ModelRegistryEntry[];
   scheduledReports: ScheduledReport[];
   restrictedWatchlist: SanctionsInsiderEntry[];
+  privateFunds: PrivateFund[];
+  privateCashflows: PrivateCashflowEvent[];
+  privateCreditDeals: PrivateCreditDeal[];
+  authSession: AuthSessionInfo;
+  observability: ObservabilitySnapshot;
 }
 
 export type WorkspaceTab =
   | 'morning'
   | 'portfolios'
+  | 'private_markets'
   | 'research'
   | 'risk'
   | 'compliance'

@@ -103,11 +103,20 @@ export interface EtfConstituent {
   sector: string;
 }
 
+export type AssetClass =
+  | 'EQUITY'
+  | 'ETF'
+  | 'FIXED_INCOME'
+  | 'CASH'
+  | 'INDEX'
+  | 'COMMODITY'
+  | 'CRYPTO';
+
 export interface Instrument {
   instrumentId: string;
   symbol: string;
   name: string;
-  assetClass: 'EQUITY' | 'ETF' | 'CASH';
+  assetClass: AssetClass;
   currency: string;
   sector: string;
   industry: string;
@@ -127,6 +136,15 @@ export interface Instrument {
   sourceSystem: string;
   licenseBasis: LicenseBasis;
   aiRetrievable: boolean;
+  fixedIncome?: {
+    couponPct: number;
+    maturityDate: string;
+    ytmPct: number;
+    modifiedDuration: number;
+    oasBps: number;
+    creditRating: string;
+    dv01PerMillion: number;
+  };
   etfHoldings?: EtfConstituent[];
   financials?: {
     period: string;
@@ -240,7 +258,7 @@ export interface EnrichedPosition {
   instrumentId: string;
   symbol: string;
   name: string;
-  assetClass: 'EQUITY' | 'ETF' | 'CASH';
+  assetClass: AssetClass;
   sector: string;
   country: string;
   currency: string;
@@ -257,6 +275,9 @@ export interface EnrichedPosition {
   activeWeight: number;
   daysToLiquidate: number;
   periodReturn: number;
+  modifiedDuration?: number;
+  ytmPct?: number;
+  oasBps?: number;
 }
 
 export interface PortfolioSnapshot {
@@ -279,7 +300,15 @@ export interface PortfolioSnapshot {
 }
 
 export interface ExposureGroup {
-  dimension: 'sector' | 'country' | 'currency' | 'assetClass' | 'issuer' | 'taxonomy';
+  dimension:
+    | 'sector'
+    | 'country'
+    | 'currency'
+    | 'assetClass'
+    | 'issuer'
+    | 'taxonomy'
+    | 'strategy'
+    | 'legalEntity';
   value: string;
   marketValue: number;
   weight: number;
@@ -335,6 +364,9 @@ export interface StressScenario {
     usdFxPct: number;
     creditSpreadBps?: number;
     carbonTaxPct?: number;
+    volatilityPts?: number;
+    inflationBps?: number;
+    liquidityHaircutPct?: number;
   };
 }
 
@@ -357,7 +389,7 @@ export interface ScenarioRunResult {
   reproducible: true;
 }
 
-export type AttributionLevel = 'sector' | 'country' | 'currency';
+export type AttributionLevel = 'sector' | 'country' | 'currency' | 'factor';
 
 export interface AttributionEffect {
   level: AttributionLevel;
@@ -585,6 +617,12 @@ export interface CopilotProposedAction {
   rationale?: string;
 }
 
+export interface CopilotToolCallTrace {
+  tool: string;
+  argsSummary: string;
+  status: 'EXECUTED' | 'BLOCKED';
+}
+
 export interface CopilotResponse {
   messageId: string;
   answer: string;
@@ -596,6 +634,9 @@ export interface CopilotResponse {
   asOfDate: string;
   proposedAction?: CopilotProposedAction;
   approvalRequestId?: string;
+  toolCalls?: CopilotToolCallTrace[];
+  modelTier?: 'STANDARD_SAAS' | 'RESIDENCY_VPC' | 'SELF_HOSTED';
+  residencyRegion?: string;
 }
 
 export interface ApprovalItem {
@@ -789,7 +830,9 @@ export interface DomainEventRecord {
     | 'risk.result.published'
     | 'compliance.breach.detected'
     | 'approval.decision.recorded'
-    | 'ai.interaction.completed';
+    | 'ai.interaction.completed'
+    | 'oms.order.dispatched'
+    | 'private_markets.cashflow.recorded';
   schemaId: string;
   producer: string;
   correlationId: string;
@@ -798,4 +841,153 @@ export interface DomainEventRecord {
   summary: string;
   status: 'PUBLISHED' | 'DLQ_REPLAYED';
 }
+
+export interface YieldCurvePoint {
+  tenor: string;
+  maturityYears: number;
+  yieldPct: number;
+  priorDayPct: number;
+  changeBps: number;
+}
+
+export type ExecutionAlgo = 'VWAP' | 'TWAP' | 'IS_ARRIVAL' | 'LIQUIDITY_SEEK';
+
+export interface TcaEstimate {
+  estimateId: string;
+  totalNotionalUsd: number;
+  spreadBps: number;
+  marketImpactBps: number;
+  timingRiskBps: number;
+  totalCostBps: number;
+  totalCostUsd: number;
+  algo: ExecutionAlgo;
+  broker: string;
+  participationPct: number;
+}
+
+export interface OmsDispatchReceipt {
+  receiptId: string;
+  proposalId: string;
+  portfolioId: string;
+  dispatchedAt: string;
+  dispatchedBy: string;
+  omsChannel: 'REST_API' | 'FIX_4_4';
+  broker: string;
+  algo: ExecutionAlgo;
+  fixMessages: string[];
+  tca: TcaEstimate;
+  allocations: {
+    accountId: string;
+    accountName: string;
+    splitPct: number;
+    notionalUsd: number;
+    settleDate: string;
+    settlementStatus: 'ALLOCATED' | 'MATCHED';
+  }[];
+  ackStatus: 'ACK_RECEIVED';
+}
+
+export interface PrivateCompanyLookThrough {
+  companyId: string;
+  name: string;
+  sector: string;
+  stage: 'GROWTH' | 'BUYOUT' | 'VENTURE' | 'INFRA';
+  country: string;
+  ownershipPct: number;
+  lookThroughNavUsd: number;
+  revenueGrowthYoY: number;
+  ebitdaMargin: number;
+  evRevenueMultiple: number;
+  valuationMarkDate: string;
+}
+
+export interface PrivateFund {
+  fundId: string;
+  name: string;
+  gpName: string;
+  assetClass: 'PRIVATE_EQUITY' | 'PRIVATE_CREDIT' | 'VENTURE_CAPITAL' | 'INFRASTRUCTURE';
+  strategy: string;
+  vintageYear: number;
+  currency: string;
+  classification: Classification;
+  linkedPortfolioId: string;
+  commitmentUsd: number;
+  paidInUsd: number;
+  unfundedUsd: number;
+  navUsd: number;
+  distributedUsd: number;
+  tvpi: number;
+  dpi: number;
+  netIrrPct: number;
+  lastValuationDate: string;
+  markMethodology: 'DCF_COMPS' | 'RECENT_ROUND' | 'AMORTIZED_COST_MARK' | 'INDEPENDENT_APPRAISAL';
+  lookThroughCompanies: PrivateCompanyLookThrough[];
+}
+
+export interface PrivateCashflowEvent {
+  eventId: string;
+  fundId: string;
+  fundName: string;
+  eventType: 'CAPITAL_CALL' | 'DISTRIBUTION' | 'VALUATION_MARK';
+  amountUsd: number;
+  eventDate: string;
+  settlementStatus: 'SETTLED' | 'SCHEDULED';
+  note: string;
+  recordedBy: string;
+}
+
+export interface PrivateCreditDeal {
+  dealId: string;
+  borrower: string;
+  sector: string;
+  sponsor: string;
+  facilityType: 'FIRST_LIEN_TERM' | 'UNITRANCHE' | 'MEZZANINE' | 'DIRECT_ABL';
+  principalUsd: number;
+  spreadBps: number;
+  baseRate: 'SOFR' | 'EURIBOR';
+  floorPct: number;
+  maturityDate: string;
+  leverageX: number;
+  interestCoverageX: number;
+  covenantHeadroomPct: number;
+  internalRating: 'B+' | 'BB-' | 'BB' | 'B';
+  underwriter: string;
+  status: 'IC_APPROVED' | 'UNDERWRITING' | 'FUNDED';
+  memoSummary: string;
+  createdAt: string;
+}
+
+export interface AuthSessionInfo {
+  sessionId: string;
+  protocol: 'OIDC (Okta Enterprise)' | 'SAML 2.0 (Entra ID)';
+  issuer: string;
+  issuedAt: string;
+  expiresAt: string;
+  tokenVersion: number;
+  mfaVerified: boolean;
+  mfaMethod: 'FIDO2_WEBAUTHN' | 'TOTP_AUTHENTICATOR' | 'NONE';
+  mfaVerifiedAt?: string;
+  tenantTier: 'STANDARD_SAAS' | 'DEDICATED_SCHEMA' | 'CLIENT_VPC';
+}
+
+export interface ObservabilitySnapshot {
+  totalRequests: number;
+  errorRequests: number;
+  avgLatencyMs: number;
+  p95LatencyMs: number;
+  uptimeSeconds: number;
+  activeRateLimitRpm: number;
+  sloTargetAvailability: string;
+  recentLogs: {
+    logId: string;
+    timestamp: string;
+    correlationId: string;
+    method: string;
+    path: string;
+    statusCode: number;
+    durationMs: number;
+    actorId: string;
+  }[];
+}
+
 

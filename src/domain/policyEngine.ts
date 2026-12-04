@@ -149,7 +149,7 @@ export function resolveSecurityQuery(
 
 export interface GlobalSearchHit {
   id: string;
-  entityType: 'SECURITY' | 'MACRO' | 'DOCUMENT' | 'ARTIFACT';
+  entityType: 'SECURITY' | 'MACRO' | 'DOCUMENT' | 'ARTIFACT' | 'PRIVATE_FUND';
   title: string;
   subtitle: string;
   badge: string;
@@ -164,6 +164,7 @@ export function globalWorkspaceSearch(
     macroSeries: MacroSeries[];
     documents: ResearchDocument[];
     artifacts: ResearchArtifact[];
+    privateFunds?: import('./types').PrivateFund[];
   }
 ): GlobalSearchHit[] {
   const q = query.trim();
@@ -232,6 +233,23 @@ export function globalWorkspaceSearch(
       symbol: a.symbol,
     }));
 
-  return [...secHits, ...macroHits, ...docHits, ...artHits];
+  const pmHits: GlobalSearchHit[] = (catalog.privateFunds ?? [])
+    .filter(
+      (f) =>
+        f.name.toLowerCase().includes(lower) ||
+        f.gpName.toLowerCase().includes(lower) ||
+        f.strategy.toLowerCase().includes(lower) ||
+        f.lookThroughCompanies.some((c) => c.name.toLowerCase().includes(lower))
+    )
+    .slice(0, 3)
+    .map((f) => ({
+      id: f.fundId,
+      entityType: 'PRIVATE_FUND',
+      title: f.name,
+      subtitle: `${f.gpName} · Vintage ${f.vintageYear} · TVPI ${f.tvpi.toFixed(2)}x`,
+      badge: f.assetClass,
+    }));
+
+  return [...secHits, ...pmHits, ...macroHits, ...docHits, ...artHits];
 }
 

@@ -15,7 +15,9 @@ import {
   validateHoldingsImportCsv,
 } from './portfolioEngine';
 import {
+  buildFix44Messages,
   computeAttribution,
+  computePreTradeTca,
   computeRiskMetrics,
   optimizePortfolioRebalance,
   runStressScenario,
@@ -27,9 +29,16 @@ import {
   transitionRebalanceProposal,
 } from './complianceEngine';
 import {
+  applyPrivateCashflow,
+  buildPrivateCreditDeal,
+  computePrivateMarketsSummary,
+  filterEntitledPrivateFunds,
+} from './privateMarketsEngine';
+import {
   COMPLIANCE_RULES,
   FX_RATES_TO_USD,
   INITIAL_ARTIFACTS,
+  INITIAL_PRIVATE_FUNDS,
   INSTRUMENTS,
   MACRO_SERIES,
   MARKET_QUOTES,
@@ -513,6 +522,145 @@ test('Time-bound elevated access grants expire cleanly and rejected exceptions s
   assert.equal(proposal.trades.length, 1);
   assert.ok(proposal.history.length >= 2);
 });
+
+test('Multi-asset Fixed Income stress, factor attribution reconciliation, and strategy/legal-entity exposure rollups', () => {
+  const pf809 = PORTFOLIOS.find((p) => p.portfolioId === 'pf_809')!;
+  const snap809 = computePortfolioSnapshot(pf809, INSTRUMENTS, MARKET_QUOTES, FX_RATES_TO_USD);
+
+  const bondPos = snap809.positions.find((p) => p.symbol === 'IGCORP29');
+  assert.ok(bondPos);
+  assert.equal(bondPos.assetClass, 'FIXED_INCOME');
+  assert.ok((bondPos.modifiedDuration ?? 0) > 3);
+
+  const strategyExp = computeExposure(snap809, pf809, 'strategy', INSTRUMENTS, false);
+  const legalExp = computeExposure(snap809, pf809, 'legalEntity', INSTRUMENTS, false);
+  assert.ok(Math.abs(strategyExp.reduce((s, e) => s + e.weight, 0) - 1.0) < 1e-6);
+  assert.ok(Math.abs(legalExp.reduce((s, e) => s + e.weight, 0) - 1.0) < 1e-6);
+
+  const factorAttr = computeAttribution(snap809, pf809, 'factor');
+  assert.equal(factorAttr.reconciles, true);
+  assert.equal(factorAttr.effects.some((e) => e.value === 'Duration & IG Credit'), true);
+
+  const customScen = {
+    scenarioVersionId: 'scv_custom_fi',
+    name: 'Custom Duration + Vol + Liquidity',
+    description: 'Combined rates, credit, vol, inflation, liquidity shock',
+    type: 'HYPOTHETICAL' as const,
+    shocks: {
+      equityPct: -0.08,
+      ratesBps: 150,
+      techGrowthPct: -0.1,
+      creditSpreadBps: 120,
+      usdFxPct: 0.02,
+      volatilityPts: 14,
+      inflationBps: 100,
+      liquidityHaircutPct: 0.015,
+    },
+  };
+  const stressOut = runStressScenario(snap809, INSTRUMENTS, customScen);
+  assert.ok(stressOut.stressPnl < 0);
+  assert.equal(stressOut.topContributors.some((c) => c.symbol === 'US10Y' || c.symbol === 'IGCORP29'), true);
+});
+
+test('Pre-trade TCA calculates slippage components and generates compliant FIX 4.4 NewOrderSingle messages', () => {
+  const trades = [
+    {
+      tradeId: 'tr_tca_1',
+      instrumentId: 'ins_aapl',
+      symbol: 'AAPL',
+      side: 'BUY' as const,
+      quantity: 10000,
+      limitPrice: 238.5,
+    },
+    {
+      tradeId: 'tr_tca_2',
+      instrumentId: 'ins_msft',
+      symbol: 'MSFT',
+      side: 'SELL' as const,
+      quantity: 4000,
+      limitPrice: 446.2,
+    },
+  ];
+  const tcaVwap = computePreTradeTca(trades, INSTRUMENTS, MARKET_QUOTES, FX_RATES_TO_USD, 'Goldman Sachs Electronic (GSET)', 'VWAP');
+  const tcaArrival = computePreTradeTca(trades, INSTRUMENTS, MARKET_QUOTES, FX_RATES_TO_USD, 'Morgan Stanley Electronic (MSET)', 'IS_ARRIVAL');
+  assert.ok(tcaVwap.totalNotionalUsd > 4000000);
+  assert.ok(tcaVwap.totalCostBps > 0);
+  assert.ok(tcaArrival.marketImpactBps > tcaVwap.marketImpactBps);
+
+  const fixMsgs = buildFix44Messages('pf_456', 'prop_1', trades, 'Goldman Sachs Electronic (GSET)', 'VWAP', '2026-12-04T15:30:00Z');
+  assert.equal(fixMsgs.length, 2);
+  assert.ok(fixMsgs[0].startsWith('8=FIX.4.4|'));
+  assert.ok(fixMsgs[0].includes('|35=D|'));
+  assert.ok(fixMsgs[0].includes('|55=AAPL|'));
+  assert.ok(fixMsgs[0].includes('|847=VWAP|'));
+});
+
+test('Private Markets enforces ABAC on restricted funds, processes cashflows, and underwrites credit deals', () => {
+  const priya = USER_PERSONAS.find((p) => p.userId === 'usr_priya')!;
+  const daniel = USER_PERSONAS.find((p) => p.userId === 'usr_daniel')!;
+  const priyaFunds = filterEntitledPrivateFunds(priya, INITIAL_PRIVATE_FUNDS, PORTFOLIOS);
+  const danielFunds = filterEntitledPrivateFunds(daniel, INITIAL_PRIVATE_FUNDS, PORTFOLIOS);
+  assert.equal(priyaFunds.some((f) => f.fundId === 'pfund_03'), false);
+  assert.equal(danielFunds.some((f) => f.fundId === 'pfund_03'), true);
+
+  const summary = computePrivateMarketsSummary(danielFunds);
+  assert.ok(summary.totalNavUsd > 0);
+  assert.ok(summary.weightedTvpi > 1.0);
+
+  const fund01 = INITIAL_PRIVATE_FUNDS.find((f) => f.fundId === 'pfund_01')!;
+  const callRes = applyPrivateCashflow(fund01, {
+    eventId: 'pm_test_call',
+    eventType: 'CAPITAL_CALL',
+    amountUsd: 5000000,
+    eventDate: '2026-12-04',
+    note: 'Add-on equity drawdown',
+    recordedBy: 'Priya Nair',
+  });
+  assert.equal(callRes.updatedFund.paidInUsd, fund01.paidInUsd + 5000000);
+  assert.equal(callRes.updatedFund.unfundedUsd, fund01.unfundedUsd - 5000000);
+  assert.equal(callRes.updatedFund.navUsd, fund01.navUsd + 5000000);
+
+  const distRes = applyPrivateCashflow(callRes.updatedFund, {
+    eventId: 'pm_test_dist',
+    eventType: 'DISTRIBUTION',
+    amountUsd: 8000000,
+    eventDate: '2026-12-04',
+    note: 'Recapitalization distribution',
+    recordedBy: 'Priya Nair',
+  });
+  assert.ok(distRes.updatedFund.dpi > callRes.updatedFund.dpi);
+  assert.equal(distRes.updatedFund.navUsd, callRes.updatedFund.navUsd - 8000000);
+
+  assert.throws(() => {
+    applyPrivateCashflow(fund01, {
+      eventId: 'pm_bad',
+      eventType: 'CAPITAL_CALL',
+      amountUsd: fund01.unfundedUsd + 1000000,
+      eventDate: '2026-12-04',
+      note: 'Over-commitment',
+      recordedBy: 'Priya Nair',
+    });
+  });
+
+  const creditDeal = buildPrivateCreditDeal({
+    dealId: 'pcd_test',
+    borrower: 'Vanguard Medical Systems',
+    sector: 'Health Care',
+    sponsor: 'Apex Capital',
+    facilityType: 'FIRST_LIEN_TERM',
+    principalUsd: 35000000,
+    spreadBps: 525,
+    leverageX: 3.9,
+    interestCoverageX: 3.1,
+    covenantHeadroomPct: 26,
+    underwriter: 'Arjun Patel',
+    memoSummary: 'Senior secured 1L term loan backed by recurring diagnostic revenue.',
+    createdAt: '2026-12-04T15:00:00Z',
+  });
+  assert.equal(creditDeal.internalRating, 'BB');
+  assert.equal(creditDeal.status, 'UNDERWRITING');
+});
+
 
 
 

@@ -145,6 +145,9 @@ export function computePortfolioSnapshot(
       benchmarkWeight: benchmarkWeightBySymbol.get(symbol) ?? 0,
       daysToLiquidate,
       periodReturn: periodReturnBySymbol.get(symbol) ?? 0.05,
+      modifiedDuration: ins.fixedIncome?.modifiedDuration,
+      ytmPct: ins.fixedIncome?.ytmPct,
+      oasBps: ins.fixedIncome?.oasBps,
     });
   }
 
@@ -257,18 +260,32 @@ export function computeExposure(
         ? pos.currency
         : dimension === 'assetClass'
         ? pos.assetClass
+        : dimension === 'strategy'
+        ? portfolio.strategy
+        : dimension === 'legalEntity'
+        ? portfolio.legalEntity
         : dimension === 'taxonomy'
         ? getCustomTaxonomyBucket(pos.symbol, pos.sector)
         : pos.symbol;
     portMap.set(key, (portMap.get(key) ?? 0) + pos.marketValueBase);
   }
 
-  if (dimension === 'assetClass' || dimension === 'currency' || dimension === 'taxonomy') {
+  if (
+    dimension === 'assetClass' ||
+    dimension === 'currency' ||
+    dimension === 'taxonomy' ||
+    dimension === 'strategy' ||
+    dimension === 'legalEntity'
+  ) {
     const cashKey =
       dimension === 'assetClass'
         ? 'CASH'
         : dimension === 'taxonomy'
         ? 'Liquidity & Cash Buffer'
+        : dimension === 'strategy'
+        ? portfolio.strategy
+        : dimension === 'legalEntity'
+        ? portfolio.legalEntity
         : snapshot.baseCurrency;
     portMap.set(cashKey, (portMap.get(cashKey) ?? 0) + snapshot.cashBalance);
   }
@@ -327,7 +344,11 @@ export function computeExposure(
         : dimension === 'currency'
         ? b.currency
         : dimension === 'assetClass'
-        ? 'EQUITY'
+        ? bIns?.assetClass ?? 'EQUITY'
+        : dimension === 'strategy'
+        ? portfolio.strategy
+        : dimension === 'legalEntity'
+        ? portfolio.legalEntity
         : dimension === 'taxonomy'
         ? getCustomTaxonomyBucket(b.symbol, b.sector)
         : b.symbol;

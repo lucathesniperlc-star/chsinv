@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { AttributionEffect, ExposureGroup, OhlcvPoint } from '../domain/types';
+import { AttributionEffect, ExposureGroup, OhlcvPoint, YieldCurvePoint } from '../domain/types';
 import { formatCurrency, formatPct } from '../utils/formatters';
 
 interface OhlcvAreaChartProps {
@@ -271,3 +271,69 @@ export const MacroSparkChart: React.FC<{ history: { date: string; value: number 
     </svg>
   );
 };
+
+export const YieldCurveChart: React.FC<{ points: YieldCurvePoint[] }> = ({ points }) => {
+  if (points.length < 2) return null;
+  const width = 560;
+  const height = 180;
+  const padL = 44;
+  const padR = 16;
+  const padT = 16;
+  const padB = 28;
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+
+  const allVals = points.flatMap((p) => [p.yieldPct, p.priorMonthPct]);
+  const minY = Math.min(...allVals) - 0.15;
+  const maxY = Math.max(...allVals) + 0.15;
+  const range = Math.max(0.1, maxY - minY);
+
+  const getX = (idx: number) => padL + (idx / Math.max(1, points.length - 1)) * plotW;
+  const getY = (val: number) => padT + plotH - ((val - minY) / range) * plotH;
+
+  const currentLine = points
+    .map((pt, i) => `${i === 0 ? 'M' : 'L'} ${getX(i).toFixed(1)} ${getY(pt.yieldPct).toFixed(1)}`)
+    .join(' ');
+  const priorLine = points
+    .map((pt, i) => `${i === 0 ? 'M' : 'L'} ${getX(i).toFixed(1)} ${getY(pt.priorMonthPct).toFixed(1)}`)
+    .join(' ');
+
+  const yTicks = [0, 0.5, 1].map((t) => minY + t * range);
+
+  return (
+    <div className="w-full">
+      <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-44 select-none" role="img" aria-label="US Treasury Benchmark Yield Curve">
+        {yTicks.map((v, i) => {
+          const y = getY(v);
+          return (
+            <g key={i}>
+              <line x1={padL} y1={y} x2={width - padR} y2={y} stroke="#e2e8f0" strokeDasharray="3 3" />
+              <text x={padL - 8} y={y + 3} textAnchor="end" className="fill-slate-500 text-[10px] font-mono">
+                {v.toFixed(2)}%
+              </text>
+            </g>
+          );
+        })}
+        <path d={priorLine} fill="none" stroke="#94a3b8" strokeWidth={1.5} strokeDasharray="4 3" />
+        <path d={currentLine} fill="none" stroke="#1e40af" strokeWidth={2.2} />
+        {points.map((pt, i) => (
+          <g key={pt.tenor}>
+            <circle cx={getX(i)} cy={getY(pt.yieldPct)} r={3} fill="#1e40af" />
+            <text x={getX(i)} y={height - 8} textAnchor="middle" className="fill-slate-600 text-[10px] font-mono">
+              {pt.tenor}
+            </text>
+          </g>
+        ))}
+      </svg>
+      <div className="flex items-center gap-5 text-[11px] text-slate-500 pt-1">
+        <span className="inline-flex items-center gap-1.5">
+          <span className="w-3.5 h-0.5 bg-blue-800 inline-block" /> Spot UST Curve
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="w-3.5 h-0.5 bg-slate-400 inline-block" /> Prior Month-End
+        </span>
+      </div>
+    </div>
+  );
+};
+

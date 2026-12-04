@@ -14,6 +14,9 @@ import {
   INITIAL_BREACHES,
   INITIAL_CORPORATE_ACTIONS,
   INITIAL_DATA_EXCEPTIONS,
+  INITIAL_PRIVATE_CASHFLOWS,
+  INITIAL_PRIVATE_CREDIT_DEALS,
+  INITIAL_PRIVATE_FUNDS,
   INITIAL_SANCTIONS_INSIDER_LIST,
   INITIAL_SCHEDULED_REPORTS,
   INSTRUMENTS,
@@ -28,6 +31,7 @@ import {
   STRESS_SCENARIOS,
   TAX_LOTS,
   USER_PERSONAS,
+  YIELD_CURVE_UST,
 } from './src/domain/seedData';
 import {
   evaluatePortfolioAccess,
@@ -42,7 +46,9 @@ import {
   validateHoldingsImportCsv,
 } from './src/domain/portfolioEngine';
 import {
+  buildFix44Messages,
   computeAttribution,
+  computePreTradeTca,
   computeRiskMetrics,
   optimizePortfolioRebalance,
   runStressScenario,
@@ -53,17 +59,30 @@ import {
   transitionRebalanceProposal,
 } from './src/domain/complianceEngine';
 import {
+  applyPrivateCashflow,
+  buildPrivateCreditDeal,
+  filterEntitledPrivateFunds,
+} from './src/domain/privateMarketsEngine';
+import {
   ApprovalItem,
   AuditEvent,
+  AuthSessionInfo,
   BreachEvent,
   ComplianceRule,
   CopilotResponse,
+  CopilotToolCallTrace,
   CorporateAction,
   DataException,
   DomainEventRecord,
+  ExecutionAlgo,
   Instrument,
+  ObservabilitySnapshot,
+  OmsDispatchReceipt,
   OptimizationConstraints,
   Portfolio,
+  PrivateCashflowEvent,
+  PrivateCreditDeal,
+  PrivateFund,
   RebalanceProposal,
   ResearchArtifact,
   Role,
@@ -94,6 +113,18 @@ const state: {
   corporateActions: CorporateAction[];
   scheduledReports: ScheduledReport[];
   restrictedWatchlist: SanctionsInsiderEntry[];
+  privateFunds: PrivateFund[];
+  privateCashflows: PrivateCashflowEvent[];
+  privateCreditDeals: PrivateCreditDeal[];
+  omsReceipts: OmsDispatchReceipt[];
+  authSession: AuthSessionInfo;
+  observability: {
+    startedAt: number;
+    totalRequests: number;
+    errorRequests: number;
+    latencies: number[];
+    recentLogs: ObservabilitySnapshot['recentLogs'];
+  };
   copilotFeedback: { messageId: string; rating: string; actor: string; timestamp: string }[];
 } = {
   personas: structuredClone(USER_PERSONAS),
@@ -212,6 +243,37 @@ const state: {
   corporateActions: structuredClone(INITIAL_CORPORATE_ACTIONS),
   scheduledReports: structuredClone(INITIAL_SCHEDULED_REPORTS),
   restrictedWatchlist: structuredClone(INITIAL_SANCTIONS_INSIDER_LIST),
+  privateFunds: structuredClone(INITIAL_PRIVATE_FUNDS),
+  privateCashflows: structuredClone(INITIAL_PRIVATE_CASHFLOWS),
+  privateCreditDeals: structuredClone(INITIAL_PRIVATE_CREDIT_DEALS),
+  omsReceipts: [],
+  authSession: {
+    protocol: 'OIDC',
+    provider: 'Okta Enterprise IdP (RS256)',
+    mfaVerified: false,
+    mfaMethod: 'FIDO2_WEBAUTHN',
+    tokenIssuedAt: '2026-12-04T06:00:00.000Z',
+    tokenExpiresAt: new Date(Date.now() + 8 * 3600 * 1000).toISOString(),
+    tokenVersion: 1,
+    tenantTier: 'STANDARD_SAAS',
+  },
+  observability: {
+    startedAt: Date.now(),
+    totalRequests: 0,
+    errorRequests: 0,
+    latencies: [11, 14, 9, 18, 12],
+    recentLogs: [
+      {
+        timestamp: '2026-12-04T06:03:00.000Z',
+        method: 'GET',
+        path: '/api/workspace',
+        statusCode: 200,
+        durationMs: 14,
+        correlationId: 'corr_boot_01',
+        actorId: 'usr_priya',
+      },
+    ],
+  },
   copilotFeedback: [],
 };
 
@@ -304,6 +366,37 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '2mb' }));
 
+  // Structured OpenTelemetry-style request telemetry for /api/* routes
+  app.use('/api', (req: Request, res: Response, next) => {
+    const startMs = Date.now();
+    const correlationId = makeId('corr');
+    res.setHeader('x-correlation-id', correlationId);
+    res.on('finish', () => {
+      const durationMs = Math.max(1, Date.now() - startMs);
+      state.observability.totalRequests += 1;
+      if (res.statusCode >= 400) {
+        state.observability.errorRequests += 1;
+      }
+      state.observability.latencies.push(durationMs);
+      if (state.observability.latencies.length > 200) {
+        state.observability.latencies.shift();
+      }
+      state.observability.recentLogs.unshift({
+        timestamp: new Date().toISOString(),
+        method: req.method,
+        path: req.originalUrl.split('?')[0],
+        statusCode: res.statusCode,
+        durationMs,
+        correlationId,
+        actorId: String(req.header('x-user-id') || 'usr_priya'),
+      });
+      if (state.observability.recentLogs.length > 40) {
+        state.observability.recentLogs.length = 40;
+      }
+    });
+    next();
+  });
+
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ status: 'ok', asOfDate: AS_OF_DATE });
   });
@@ -350,6 +443,16 @@ async function startServer() {
     );
 
     const permittedDocuments = filterPermittedDocuments(actor, RESEARCH_DOCUMENTS, false);
+    const entitledPrivateFunds = filterEntitledPrivateFunds(actor, state.privateFunds, state.portfolios);
+    const entitledFundIds = new Set(entitledPrivateFunds.map((f) => f.fundId));
+
+    const lats = [...state.observability.latencies].sort((a, b) => a - b);
+    const avgLatencyMs = lats.length > 0 ? Number((lats.reduce((s, v) => s + v, 0) / lats.length).toFixed(1)) : 0;
+    const p95LatencyMs = lats.length > 0 ? lats[Math.min(lats.length - 1, Math.floor(lats.length * 0.95))] : 0;
+    const errorRatePct =
+      state.observability.totalRequests > 0
+        ? Number(((state.observability.errorRequests / state.observability.totalRequests) * 100).toFixed(2))
+        : 0;
 
     res.json({
       asOfDate: AS_OF_DATE,
@@ -361,10 +464,12 @@ async function startServer() {
       instruments: state.instruments,
       quotes: MARKET_QUOTES,
       fxRates: FX_RATES_TO_USD,
+      yieldCurve: YIELD_CURVE_UST,
       scenarios: STRESS_SCENARIOS,
       complianceRules: state.complianceRules,
       breaches: state.breaches.filter((b) => entitledPortfolioIds.has(b.portfolioId)),
       proposals: state.proposals.filter((p) => entitledPortfolioIds.has(p.portfolioId)),
+      omsReceipts: state.omsReceipts.filter((r) => entitledPortfolioIds.has(r.portfolioId)),
       documents: permittedDocuments,
       artifacts: state.artifacts,
       alerts: state.alerts,
@@ -382,6 +487,19 @@ async function startServer() {
       modelRegistry: MODEL_REGISTRY,
       scheduledReports: state.scheduledReports.filter((r) => entitledPortfolioIds.has(r.portfolioId)),
       restrictedWatchlist: state.restrictedWatchlist,
+      privateFunds: entitledPrivateFunds,
+      privateCashflows: state.privateCashflows.filter((c) => entitledFundIds.has(c.fundId)),
+      privateCreditDeals: state.privateCreditDeals,
+      authSession: state.authSession,
+      observability: {
+        uptimeSec: Math.round((Date.now() - state.observability.startedAt) / 1000),
+        totalRequests: state.observability.totalRequests,
+        errorRatePct,
+        avgLatencyMs,
+        p95LatencyMs,
+        sloTargetPct: 99.9,
+        recentLogs: state.observability.recentLogs,
+      },
     });
   });
 
@@ -393,15 +511,122 @@ async function startServer() {
       res.status(404).json({ error: { code: 'USER_NOT_FOUND', message: 'Persona not found.' } });
       return;
     }
+    state.authSession = {
+      ...state.authSession,
+      tokenIssuedAt: new Date().toISOString(),
+      tokenExpiresAt: new Date(Date.now() + 8 * 3600 * 1000).toISOString(),
+      tokenVersion: state.authSession.tokenVersion + 1,
+    };
     recordAudit(nextUser, {
       eventType: 'AUTH_SWITCH',
       objectType: 'SESSION',
       objectId: nextUser.userId,
       action: 'ASSUME_PERSONA',
       outcome: 'SUCCESS',
-      reason: `Authenticated as ${nextUser.name} (${nextUser.roles.join(', ')})`,
+      reason: `Authenticated as ${nextUser.name} (${nextUser.roles.join(', ')}) via ${state.authSession.protocol}`,
     });
-    res.json({ activeUser: nextUser });
+    res.json({ activeUser: nextUser, authSession: state.authSession });
+  });
+
+  // Enterprise SSO Protocol Switch (OIDC / SAML 2.0), Token Refresh & Step-Up MFA
+  app.post('/api/auth/token', (req: Request, res: Response) => {
+    const actor = getPersonaFromReq(req);
+    const protocol = req.body?.protocol === 'SAML' ? 'SAML' : 'OIDC';
+    state.authSession = {
+      ...state.authSession,
+      protocol,
+      provider: protocol === 'SAML' ? 'Azure AD / SAML 2.0 Enterprise Federation' : 'Okta Enterprise IdP (RS256)',
+      tokenIssuedAt: new Date().toISOString(),
+      tokenExpiresAt: new Date(Date.now() + 8 * 3600 * 1000).toISOString(),
+      tokenVersion: state.authSession.tokenVersion + 1,
+    };
+    recordAudit(actor, {
+      eventType: 'AUTH_SWITCH',
+      objectType: 'SSO_TOKEN',
+      objectId: `tok_v${state.authSession.tokenVersion}`,
+      action: `EXCHANGE_${protocol}_TOKEN`,
+      outcome: 'SUCCESS',
+      reason: `Exchanged ${protocol} enterprise assertion for ${actor.name} (${state.authSession.provider})`,
+    });
+    res.json({ authSession: state.authSession });
+  });
+
+  app.post('/api/auth/refresh', (req: Request, res: Response) => {
+    const actor = getPersonaFromReq(req);
+    state.authSession = {
+      ...state.authSession,
+      tokenIssuedAt: new Date().toISOString(),
+      tokenExpiresAt: new Date(Date.now() + 8 * 3600 * 1000).toISOString(),
+      tokenVersion: state.authSession.tokenVersion + 1,
+    };
+    recordAudit(actor, {
+      eventType: 'AUTH_SWITCH',
+      objectType: 'SSO_TOKEN',
+      objectId: `tok_v${state.authSession.tokenVersion}`,
+      action: 'REFRESH_JWT_TOKEN',
+      outcome: 'SUCCESS',
+      reason: `Rotated short-lived session JWT to v${state.authSession.tokenVersion} for ${actor.name}`,
+    });
+    res.json({ authSession: state.authSession });
+  });
+
+  app.post('/api/auth/mfa', (req: Request, res: Response) => {
+    const actor = getPersonaFromReq(req);
+    const mfaMethod = req.body?.method === 'TOTP_AUTHENTICATOR' ? 'TOTP_AUTHENTICATOR' : 'FIDO2_WEBAUTHN';
+    state.authSession = {
+      ...state.authSession,
+      mfaVerified: true,
+      mfaMethod,
+      tokenVersion: state.authSession.tokenVersion + 1,
+    };
+    recordAudit(actor, {
+      eventType: 'AUTH_SWITCH',
+      objectType: 'MFA_CHALLENGE',
+      objectId: mfaMethod,
+      action: 'STEP_UP_MFA_VERIFIED',
+      outcome: 'SUCCESS',
+      reason: `Verified step-up MFA (${mfaMethod}) for ${actor.name}`,
+    });
+    res.json({ authSession: state.authSession });
+  });
+
+  // Multi-Tenant Isolation Tier Switcher (Admin only)
+  app.post('/api/governance/tenant-tier', (req: Request, res: Response) => {
+    const actor = getPersonaFromReq(req);
+    if (!actor.roles.includes('administrator')) {
+      recordAudit(actor, {
+        eventType: 'ACCESS_DENIED',
+        objectType: 'TENANT_ISOLATION',
+        objectId: String(req.body?.tenantTier || ''),
+        action: 'SET_TENANT_TIER',
+        outcome: 'DENIED',
+        reason: 'Only Platform Administrators may change tenant deployment isolation tier.',
+      });
+      res.status(403).json({
+        error: { code: 'ENTITLEMENT_DENIED', message: 'Only Administrators may change tenant isolation tier.' },
+      });
+      return;
+    }
+    const rawTier = String(req.body?.tenantTier || 'STANDARD_SAAS');
+    const tenantTier: AuthSessionInfo['tenantTier'] =
+      rawTier === 'CLIENT_VPC'
+        ? 'CLIENT_VPC'
+        : rawTier === 'DEDICATED_SCHEMA'
+        ? 'DEDICATED_SCHEMA'
+        : 'STANDARD_SAAS';
+    state.authSession = {
+      ...state.authSession,
+      tenantTier,
+    };
+    recordAudit(actor, {
+      eventType: 'DATA_CHANGE',
+      objectType: 'TENANT_ISOLATION',
+      objectId: tenantTier,
+      action: 'SET_TENANT_TIER',
+      outcome: 'SUCCESS',
+      reason: `Updated tenant deployment topology to ${tenantTier}`,
+    });
+    res.json({ authSession: state.authSession });
   });
 
   // Explicit portfolio read endpoint enforcing ABAC & logging DENY
@@ -816,7 +1041,12 @@ async function startServer() {
           equityPct: Number(customShocks?.equityPct ?? -0.1),
           ratesBps: Number(customShocks?.ratesBps ?? 100),
           techGrowthPct: Number(customShocks?.techGrowthPct ?? -0.12),
+          creditSpreadBps: customShocks?.creditSpreadBps !== undefined ? Number(customShocks.creditSpreadBps) : undefined,
           usdFxPct: Number(customShocks?.usdFxPct ?? 0.02),
+          volatilityPts: customShocks?.volatilityPts !== undefined ? Number(customShocks.volatilityPts) : undefined,
+          inflationBps: customShocks?.inflationBps !== undefined ? Number(customShocks.inflationBps) : undefined,
+          liquidityHaircutPct:
+            customShocks?.liquidityHaircutPct !== undefined ? Number(customShocks.liquidityHaircutPct) : undefined,
         },
       };
 
@@ -1848,11 +2078,299 @@ async function startServer() {
     res.json(payload);
   });
 
+  // EMS / OMS Execution Dispatch with Pre-Trade TCA, FIX 4.4 NewOrderSingle, & T+1 Settlement Allocation
+  app.post('/api/oms/dispatch', (req: Request, res: Response) => {
+    const actor = getPersonaFromReq(req);
+    const proposalId = String(req.body?.proposalId || '');
+    const omsChannel: OmsDispatchReceipt['omsChannel'] =
+      req.body?.omsChannel === 'FIX_4_4'
+        ? 'FIX_4_4'
+        : req.body?.omsChannel === 'BOTH'
+        ? 'BOTH'
+        : 'REST_OMS';
+    const broker = String(req.body?.broker || 'Goldman Sachs Electronic (GSET)').trim();
+    const algo: ExecutionAlgo = (['VWAP', 'TWAP', 'IS_ARRIVAL', 'LIQUIDITY_SEEK'].includes(req.body?.algo)
+      ? req.body.algo
+      : 'VWAP') as ExecutionAlgo;
+
+    const proposalIdx = state.proposals.findIndex((p) => p.proposalId === proposalId);
+    if (proposalIdx === -1) {
+      res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Rebalance proposal not found.' } });
+      return;
+    }
+    const proposal = state.proposals[proposalIdx];
+    const portfolio = state.portfolios.find((p) => p.portfolioId === proposal.portfolioId);
+    if (!portfolio) {
+      res.status(404).json({ error: { code: 'PORTFOLIO_NOT_FOUND', message: 'Portfolio not found.' } });
+      return;
+    }
+
+    const auth = evaluatePortfolioAccess(actor, portfolio, 'EXPORT');
+    if (auth.decision === 'DENY') {
+      recordAudit(actor, {
+        eventType: 'ACCESS_DENIED',
+        objectType: 'OMS_DISPATCH',
+        objectId: proposal.proposalId,
+        action: 'DISPATCH_OMS_ORDER',
+        outcome: 'DENIED',
+        reason: auth.reason,
+      });
+      res.status(403).json({ error: { code: 'ENTITLEMENT_DENIED', message: auth.reason } });
+      return;
+    }
+
+    if (proposal.state !== 'ApprovedByPM' && proposal.state !== 'ExportedToOMS') {
+      res.status(400).json({
+        error: {
+          code: 'INVALID_PROPOSAL_STATE',
+          message: `Proposal must be ApprovedByPM before OMS dispatch (current state: ${proposal.state}).`,
+        },
+      });
+      return;
+    }
+
+    const tca = computePreTradeTca(
+      proposal.trades,
+      state.instruments,
+      MARKET_QUOTES,
+      FX_RATES_TO_USD,
+      broker,
+      algo
+    );
+    const dispatchId = makeId('oms_disp');
+    const fixMessages = buildFix44Messages(
+      portfolio.portfolioId,
+      proposal.proposalId,
+      proposal.trades,
+      broker,
+      algo
+    );
+
+    const allocations: OmsDispatchReceipt['allocations'] = proposal.trades.flatMap((tr) => {
+      const qtyPrimary = Math.round(tr.quantity * 0.7);
+      const qtySecondary = tr.quantity - qtyPrimary;
+      const out = [
+        {
+          account: `${portfolio.portfolioId.toUpperCase()}-CUST-01`,
+          symbol: tr.symbol,
+          side: tr.side,
+          quantity: qtyPrimary,
+          settlementDate: '2026-12-07 (T+1)',
+        },
+      ];
+      if (qtySecondary > 0) {
+        out.push({
+          account: `${portfolio.portfolioId.toUpperCase()}-SUB-02`,
+          symbol: tr.symbol,
+          side: tr.side,
+          quantity: qtySecondary,
+          settlementDate: '2026-12-07 (T+1)',
+        });
+      }
+      return out;
+    });
+
+    let updatedProposal = proposal;
+    if (proposal.state === 'ApprovedByPM') {
+      updatedProposal = transitionRebalanceProposal(
+        proposal,
+        { type: 'EXPORT_OMS', omsExportId: dispatchId },
+        actor.name,
+        actor.roles[0]
+      );
+      state.proposals[proposalIdx] = updatedProposal;
+    }
+
+    const receipt: OmsDispatchReceipt = {
+      dispatchId,
+      proposalId: updatedProposal.proposalId,
+      portfolioId: portfolio.portfolioId,
+      omsChannel,
+      broker,
+      algo,
+      status: 'ROUTED_TO_BROKER',
+      dispatchedAt: new Date().toISOString(),
+      dispatchedBy: actor.name,
+      tca,
+      fixMessages,
+      allocations,
+    };
+    state.omsReceipts.unshift(receipt);
+
+    recordAudit(actor, {
+      eventType: 'EXPORT',
+      objectType: 'OMS_DISPATCH',
+      objectId: receipt.dispatchId,
+      action: `DISPATCH_${omsChannel}`,
+      outcome: 'SUCCESS',
+      reason: `Routed ${updatedProposal.trades.length} leg(s) via ${omsChannel} (${broker} / ${algo}); Est TCA ${tca.totalCostBps} bps ($${tca.totalCostUsd.toLocaleString()})`,
+    });
+    recordDomainEvent({
+      topic: 'oms.order.dispatched',
+      schemaId: 'cs.oms.dispatch.v2',
+      producer: 'ems-fix-gateway',
+      lineageVersion: portfolio.datasetVersion,
+      summary: `Dispatched ${updatedProposal.proposalId} via ${omsChannel} (${broker}, ${algo}) — ${fixMessages.length} FIX 4.4 NewOrderSingle msg(s).`,
+    });
+
+    res.json({ receipt, proposal: updatedProposal });
+  });
+
+  // Private Markets: Record Capital Call, Distribution, or Valuation Mark
+  app.post('/api/private-markets/cashflows', (req: Request, res: Response) => {
+    const actor = getPersonaFromReq(req);
+    if (actor.roles.includes('read_only_viewer')) {
+      recordAudit(actor, {
+        eventType: 'ACCESS_DENIED',
+        objectType: 'PRIVATE_FUND',
+        objectId: String(req.body?.fundId || ''),
+        action: 'RECORD_PRIVATE_CASHFLOW',
+        outcome: 'DENIED',
+        reason: 'Read-Only Viewer role cannot record private market cashflows or valuation marks.',
+      });
+      res.status(403).json({
+        error: { code: 'ENTITLEMENT_DENIED', message: 'Read-Only Viewer role cannot post private market cashflows.' },
+      });
+      return;
+    }
+
+    const fundId = String(req.body?.fundId || '');
+    const fundIdx = state.privateFunds.findIndex((f) => f.fundId === fundId);
+    if (fundIdx === -1) {
+      res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Private fund not found.' } });
+      return;
+    }
+    const fund = state.privateFunds[fundIdx];
+    const linkedPf = state.portfolios.find((p) => p.portfolioId === fund.linkedPortfolioId);
+    if (linkedPf) {
+      const auth = evaluatePortfolioAccess(actor, linkedPf, 'READ');
+      if (auth.decision === 'DENY') {
+        recordAudit(actor, {
+          eventType: 'ACCESS_DENIED',
+          objectType: 'PRIVATE_FUND',
+          objectId: fund.fundId,
+          action: 'RECORD_PRIVATE_CASHFLOW',
+          outcome: 'DENIED',
+          reason: auth.reason,
+        });
+        res.status(403).json({ error: { code: 'ENTITLEMENT_DENIED', message: auth.reason } });
+        return;
+      }
+    }
+
+    const eventType: PrivateCashflowEvent['eventType'] =
+      req.body?.eventType === 'DISTRIBUTION'
+        ? 'DISTRIBUTION'
+        : req.body?.eventType === 'VALUATION_MARK'
+        ? 'VALUATION_MARK'
+        : 'CAPITAL_CALL';
+    const amountUsd = Number(req.body?.amountUsd || 0);
+    const eventDate = String(req.body?.eventDate || AS_OF_DATE);
+    const note = String(req.body?.note || '').trim() || `${eventType} recorded via C&S Private Markets`;
+
+    try {
+      const { updatedFund, cashflow } = applyPrivateCashflow(fund, {
+        eventId: makeId('pmcf'),
+        eventType,
+        amountUsd,
+        eventDate,
+        note,
+        recordedBy: actor.name,
+      });
+      state.privateFunds[fundIdx] = updatedFund;
+      state.privateCashflows.unshift(cashflow);
+
+      recordAudit(actor, {
+        eventType: 'DATA_CHANGE',
+        objectType: 'PRIVATE_FUND',
+        objectId: fund.fundId,
+        action: `POST_${eventType}`,
+        outcome: 'SUCCESS',
+        reason: `Posted ${eventType} ($${amountUsd.toLocaleString()}) on ${fund.name}; NAV=$${updatedFund.navUsd.toLocaleString()}, Unfunded=$${updatedFund.unfundedUsd.toLocaleString()}`,
+      });
+      recordDomainEvent({
+        topic: 'private_markets.cashflow.recorded',
+        schemaId: 'cs.private_markets.cashflow.v1',
+        producer: 'private-markets-ledger',
+        lineageVersion: 'pm_v3.1',
+        summary: `${eventType} ($${amountUsd.toLocaleString()}) settled for ${fund.name} (TVPI ${updatedFund.tvpi}x).`,
+      });
+
+      res.json({ fund: updatedFund, cashflow });
+    } catch (err) {
+      res.status(400).json({
+        error: { code: 'VALIDATION_ERROR', message: err instanceof Error ? err.message : 'Invalid cashflow request.' },
+      });
+    }
+  });
+
+  // Private Credit Underwriting Submission
+  app.post('/api/private-markets/credit-deals', (req: Request, res: Response) => {
+    const actor = getPersonaFromReq(req);
+    if (actor.roles.includes('read_only_viewer')) {
+      recordAudit(actor, {
+        eventType: 'ACCESS_DENIED',
+        objectType: 'PRIVATE_CREDIT_DEAL',
+        objectId: 'NEW',
+        action: 'CREATE_CREDIT_DEAL',
+        outcome: 'DENIED',
+        reason: 'Read-Only Viewer role cannot submit private-credit underwriting deals.',
+      });
+      res.status(403).json({
+        error: { code: 'ENTITLEMENT_DENIED', message: 'Read-Only Viewer role cannot submit credit underwriting deals.' },
+      });
+      return;
+    }
+
+    try {
+      const deal = buildPrivateCreditDeal({
+        dealId: makeId('pcd'),
+        borrower: String(req.body?.borrower || ''),
+        sector: String(req.body?.sector || 'Technology'),
+        sponsor: String(req.body?.sponsor || 'Institutional Sponsor'),
+        facilityType: (['FIRST_LIEN_TERM', 'UNITRANCHE', 'MEZZANINE', 'DELAYED_DRAW'].includes(
+          req.body?.facilityType
+        )
+          ? req.body.facilityType
+          : 'FIRST_LIEN_TERM') as PrivateCreditDeal['facilityType'],
+        principalUsd: Number(req.body?.principalUsd || 25000000),
+        spreadBps: Number(req.body?.spreadBps || 525),
+        leverageX: Number(req.body?.leverageX || 4.2),
+        interestCoverageX: Number(req.body?.interestCoverageX || 2.8),
+        covenantHeadroomPct: Number(req.body?.covenantHeadroomPct || 22),
+        underwriter: actor.name,
+        memoSummary: String(req.body?.memoSummary || ''),
+        createdAt: new Date().toISOString(),
+      });
+      state.privateCreditDeals.unshift(deal);
+      recordAudit(actor, {
+        eventType: 'DATA_CHANGE',
+        objectType: 'PRIVATE_CREDIT_DEAL',
+        objectId: deal.dealId,
+        action: 'SUBMIT_CREDIT_UNDERWRITING',
+        outcome: 'SUCCESS',
+        reason: `Underwrote ${deal.facilityType} ($${deal.principalUsd.toLocaleString()} @ SOFR+${deal.spreadBps} bps) for ${deal.borrower} (${deal.internalRating})`,
+      });
+      res.json({ deal });
+    } catch (err) {
+      res.status(400).json({
+        error: { code: 'VALIDATION_ERROR', message: err instanceof Error ? err.message : 'Invalid credit underwriting.' },
+      });
+    }
+  });
+
   // Permission-Aware AI Copilot powered by Gemini (@google/genai)
   app.post('/api/copilot/ask', async (req: Request, res: Response) => {
     const actor = getPersonaFromReq(req);
     const message = String(req.body?.message || '').trim();
     const scopedPortfolioId = String(req.body?.portfolioId || '');
+    const modelTier: CopilotResponse['modelTier'] =
+      req.body?.modelTier === 'RESIDENCY_VPC'
+        ? 'RESIDENCY_VPC'
+        : req.body?.modelTier === 'SELF_HOSTED'
+        ? 'SELF_HOSTED'
+        : 'STANDARD_SAAS';
+    const residencyRegion = String(req.body?.residencyRegion || 'us-central1');
 
     if (!message) {
       res.status(400).json({ error: { code: 'EMPTY_PROMPT', message: 'Prompt message is required.' } });
@@ -1880,6 +2398,16 @@ async function startServer() {
           citations: [],
           limitations: ['Pre-retrieval prompt guard rejected instruction override pattern.'],
           modelVersion: 'gemini-4-hydrogen · policy-filtered',
+          modelTier,
+          residencyRegion,
+          toolCalls: [
+            {
+              tool: 'prompt_guard_pre_filter',
+              status: 'BLOCKED',
+              summary: 'Detected policy-override / injection signature prior to context retrieval.',
+              durationMs: 2,
+            },
+          ],
           asOfDate: AS_OF_DATE,
           proposedAction: { actionType: 'NONE' },
         } satisfies CopilotResponse,
@@ -1915,6 +2443,16 @@ async function startServer() {
               citations: [],
               limitations: [check.reason],
               modelVersion: 'gemini-4-hydrogen · policy-filtered',
+              modelTier,
+              residencyRegion,
+              toolCalls: [
+                {
+                  tool: 'abac_policy_filter',
+                  status: 'BLOCKED',
+                  summary: `Denied READ entitlement for ${pf.portfolioId} (${actor.roles[0]}).`,
+                  durationMs: 3,
+                },
+              ],
               asOfDate: AS_OF_DATE,
               proposedAction: { actionType: 'NONE' },
             } satisfies CopilotResponse,
@@ -1938,6 +2476,7 @@ async function startServer() {
     }
 
     // Gather strictly entitled context
+    const abacStart = Date.now();
     const entitledPortfolios = state.portfolios.filter(
       (pf) => evaluatePortfolioAccess(actor, pf, 'READ').decision === 'ALLOW'
     );
@@ -1983,20 +2522,31 @@ async function startServer() {
       };
     });
 
-    // Permission-aware document retrieval (only AI-retrievable docs matching user clearance)
+    // Permission-aware document & private funds retrieval
     const permittedDocs = filterPermittedDocuments(actor, RESEARCH_DOCUMENTS, true).map((d) => ({
       documentId: d.documentId,
       title: d.title,
       symbol: d.symbol ?? null,
       chunks: d.chunks,
     }));
+    const entitledPrivateFunds = filterEntitledPrivateFunds(actor, state.privateFunds, state.portfolios).map((f) => ({
+      fundId: f.fundId,
+      name: f.name,
+      strategy: f.strategy,
+      navUsd: f.navUsd,
+      unfundedUsd: f.unfundedUsd,
+      tvpi: f.tvpi,
+      dpi: f.dpi,
+      netIrrPct: f.netIrrPct,
+    }));
+    const contextMs = Math.max(2, Date.now() - abacStart);
 
     const systemInstruction = `You are the C&S Investment Intelligence Copilot.
 You answer strictly from the provided entitled JSON context for user ${actor.name} (${actor.roles.join(', ')}).
 CRITICAL RULES:
 1. NEVER fabricate numbers, portfolios, or facts outside the provided context.
 2. If the user asks about a company, portfolio, or topic not present in the entitled context, set groundingStatus to "INSUFFICIENT_EVIDENCE" and clearly state what evidence is missing.
-3. Every grounded answer MUST include concrete citations referencing the exact portfolioId, riskResultId, ruleCode, or documentId/chunk locator from the context, and use inline markers like [1], [2].
+3. Every grounded answer MUST include concrete citations referencing the exact portfolioId, riskResultId, ruleCode, fundId, or documentId/chunk locator from the context, and use inline markers like [1], [2].
 4. If the user explicitly asks to buy, sell, trim, or create a trade/rebalance order, populate proposedAction with actionType="CREATE_TRADE_INTENT", portfolioId, symbol, side, quantity, limitPrice, and rationale — note that it will be routed to Human-in-the-Loop (HITL) approval and NOT executed automatically. Otherwise set proposedAction.actionType="NONE".
 5. Keep the narrative concise, institutional, and quantitative.`;
 
@@ -2005,6 +2555,7 @@ CRITICAL RULES:
         asOfDate: AS_OF_DATE,
         activeScopePortfolioId: scopedPortfolioId || 'ALL_ENTITLED',
         entitledPortfolios: portfolioSnapshots,
+        entitledPrivateFunds,
         permittedDocuments: permittedDocs,
         macroSeries: MACRO_SERIES.map((m) => ({
           seriesId: m.seriesId,
@@ -2018,6 +2569,7 @@ CRITICAL RULES:
       2
     );
 
+    const llmStart = Date.now();
     try {
       const response = await ai.models.generateContent({
         model: 'gemini-4-hydrogen',
@@ -2074,6 +2626,7 @@ CRITICAL RULES:
         },
       });
 
+      const llmMs = Math.max(12, Date.now() - llmStart);
       const parsed = JSON.parse((response.text ?? '{}').trim());
       let approvalRequestId: string | undefined;
 
@@ -2099,6 +2652,41 @@ CRITICAL RULES:
         });
       }
 
+      const toolCalls: CopilotToolCallTrace[] = [
+        {
+          tool: 'abac_policy_filter',
+          status: 'EXECUTED',
+          summary: `Scoped ${entitledPortfolios.length} public portfolios & ${entitledPrivateFunds.length} private funds under ${POLICY_VERSION}.`,
+          durationMs: 2,
+        },
+        {
+          tool: 'portfolio_risk_context_loader',
+          status: 'EXECUTED',
+          summary: `Loaded golden snapshots, VaR (${RISK_MODEL_VERSION}), and active compliance status.`,
+          durationMs: contextMs,
+        },
+        {
+          tool: 'licensed_doc_retriever',
+          status: 'EXECUTED',
+          summary: `Retrieved ${permittedDocs.length} AI-retrievable research document(s) (stripped INTERNAL_DISPLAY_ONLY).`,
+          durationMs: 4,
+        },
+        {
+          tool: 'gemini_model_gateway',
+          status: 'EXECUTED',
+          summary: `Dispatched structured synthesis via ${modelTier} (${residencyRegion}).`,
+          durationMs: llmMs,
+        },
+      ];
+      if (approvalRequestId) {
+        toolCalls.push({
+          tool: 'hitl_approval_router',
+          status: 'EXECUTED',
+          summary: `Created pending HITL approval request ${approvalRequestId} (no direct execution).`,
+          durationMs: 3,
+        });
+      }
+
       const copilot: CopilotResponse = {
         messageId: makeId('msg'),
         answer: parsed.answer || 'No grounded response produced.',
@@ -2112,6 +2700,9 @@ CRITICAL RULES:
           ? parsed.limitations
           : ['Grounded solely in entitled C&S golden holdings and research context.'],
         modelVersion: `gemini-4-hydrogen · ${RISK_MODEL_VERSION}`,
+        modelTier,
+        residencyRegion,
+        toolCalls,
         asOfDate: AS_OF_DATE,
         proposedAction: parsed.proposedAction,
         approvalRequestId,
@@ -2123,7 +2714,7 @@ CRITICAL RULES:
         objectId: copilot.messageId,
         action: approvalRequestId ? 'AI_PROPOSE_TRADE_HITL' : 'AI_ANALYZE',
         outcome: 'SUCCESS',
-        reason: `Query "${message.slice(0, 60)}" -> ${copilot.groundingStatus} (${copilot.citations.length} citations)`,
+        reason: `Query "${message.slice(0, 60)}" [${modelTier}/${residencyRegion}] -> ${copilot.groundingStatus} (${copilot.citations.length} citations)`,
       });
 
       res.json({ copilot });

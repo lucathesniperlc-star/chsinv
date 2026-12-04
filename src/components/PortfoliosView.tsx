@@ -14,12 +14,14 @@ import {
   computePortfolioSnapshot,
   validateHoldingsImportCsv,
 } from '../domain/portfolioEngine';
-import { computeAttribution, computeRiskMetrics } from '../domain/riskEngine';
+import { computeAttribution, computePreTradeTca, computeRiskMetrics } from '../domain/riskEngine';
 import {
   AttributionLevel,
   CommitteePackSummary,
+  ExecutionAlgo,
   ExposureGroup,
   MarketQuote,
+  OmsDispatchReceipt,
   RebalanceProposal,
   ScheduledReport,
   WhatIfTrade,
@@ -81,6 +83,12 @@ interface PortfoliosViewProps {
     format: ScheduledReport['format'];
     recipients: string;
   }) => Promise<void>;
+  onDispatchOms: (payload: {
+    proposalId: string;
+    omsChannel: OmsDispatchReceipt['omsChannel'];
+    broker: string;
+    algo: ExecutionAlgo;
+  }) => Promise<OmsDispatchReceipt>;
 }
 
 export const PortfoliosView: React.FC<PortfoliosViewProps> = ({
@@ -97,6 +105,7 @@ export const PortfoliosView: React.FC<PortfoliosViewProps> = ({
   onExportPortfolio,
   onGenerateCommitteePack,
   onScheduleReport,
+  onDispatchOms,
 }) => {
   const [internalSubTab, setInternalSubTab] = useState<PortfolioSubTab>('holdings');
   const subTab = activeSubTab ?? internalSubTab;
@@ -141,6 +150,11 @@ export const PortfoliosView: React.FC<PortfoliosViewProps> = ({
   const [exceptionRationale, setExceptionRationale] = useState('');
   const [workflowMsg, setWorkflowMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // Pre-trade TCA & EMS / FIX 4.4 OMS Dispatch state
+  const [omsChannel, setOmsChannel] = useState<OmsDispatchReceipt['omsChannel']>('BOTH');
+  const [omsBroker, setOmsBroker] = useState('Goldman Sachs Electronic (GSET)');
+  const [omsAlgo, setOmsAlgo] = useState<ExecutionAlgo>('VWAP');
 
   // CSV Import state
   const [csvText, setCsvText] = useState(
@@ -656,7 +670,14 @@ export const PortfoliosView: React.FC<PortfoliosViewProps> = ({
                       >
                         {pos.symbol}
                       </button>
-                      <div className="text-[11px] text-slate-500">{pos.name}</div>
+                      <div className="text-[11px] text-slate-500">
+                        {pos.name}
+                        {pos.modifiedDuration !== undefined && (
+                          <span className="ml-1.5 font-mono text-blue-800">
+                            · Dur {pos.modifiedDuration.toFixed(2)}y · YTM {pos.ytmPct?.toFixed(2)}% · OAS {pos.oasBps} bps
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="py-2.5 px-4 text-slate-600">{pos.sector}</td>
                     <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-800">
@@ -734,6 +755,8 @@ export const PortfoliosView: React.FC<PortfoliosViewProps> = ({
                     ['currency', 'Currency'],
                     ['assetClass', 'Asset Class'],
                     ['issuer', 'Issuer'],
+                    ['strategy', 'Strategy'],
+                    ['legalEntity', 'Legal Entity'],
                     ['taxonomy', 'Custom Taxonomy'],
                   ] as [ExposureGroup['dimension'], string][]
                 ).map(([dim, label]) => (
@@ -772,7 +795,7 @@ export const PortfoliosView: React.FC<PortfoliosViewProps> = ({
                 </p>
               </div>
               <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md">
-                {(['sector', 'country', 'currency'] as const).map((lvl) => (
+                {(['sector', 'country', 'currency', 'factor'] as const).map((lvl) => (
                   <button
                     key={lvl}
                     type="button"
@@ -1256,27 +1279,140 @@ export const PortfoliosView: React.FC<PortfoliosViewProps> = ({
                     </div>
                   )}
 
-                  {activeProposal.state === 'ApprovedByPM' && (
-                    <div className="flex items-center justify-between gap-3">
-                      <span className="text-xs text-emerald-700 font-medium">
-                        Signed off by {activeProposal.pmApprover}. Ready for OMS export.
-                      </span>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => handleTransition('EXPORT_OMS')}
-                        className="px-4 py-2 text-xs font-semibold text-white bg-emerald-700 rounded hover:bg-emerald-800 whitespace-nowrap"
-                      >
-                        Export Trade Intent to OMS
-                      </button>
-                    </div>
-                  )}
+                  {(activeProposal.state === 'ApprovedByPM' || activeProposal.state === 'ExportedToOMS') && (() => {
+                    const liveTca = computePreTradeTca(
+                      activeProposal.trades,
+                      data.instruments,
+                      data.quotes,
+                      data.fxRates,
+                      omsBroker,
+                      omsAlgo
+                    );
+                    const receipt = data.omsReceipts.find((r) => r.proposalId === activeProposal.proposalId);
+                    return (
+                      <div className="space-y-3 border border-slate-200 rounded p-3.5 bg-slate-50/70">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="text-xs font-semibold text-slate-900">
+                            Pre-Trade TCA, EMS Algo & FIX 4.4 OMS Dispatch
+                          </div>
+                          <span className="text-[11px] font-mono text-emerald-700 font-semibold">
+                            Est Slippage: {liveTca.totalCostBps} bps ({formatCurrency(liveTca.totalCostUsd, 'USD', false)})
+                          </span>
+                        </div>
 
-                  {activeProposal.state === 'ExportedToOMS' && (
-                    <div className="p-3 bg-emerald-50 border border-emerald-200 rounded text-xs text-emerald-800">
-                      Trade intent exported to downstream OMS ({activeProposal.omsExportId}). Audit trail sealed.
-                    </div>
-                  )}
+                        <div className="grid grid-cols-3 gap-2 text-[11px] font-mono bg-white border border-slate-200 rounded p-2">
+                          <div>
+                            <span className="text-slate-500 block font-sans">Spread / Impact</span>
+                            <strong>{liveTca.spreadBps} / {liveTca.marketImpactBps} bps</strong>
+                          </div>
+                          <div>
+                            <span className="text-slate-500 block font-sans">Timing Risk</span>
+                            <strong>{liveTca.timingRiskBps} bps</strong>
+                          </div>
+                          <div>
+                            <span className="text-slate-500 block font-sans">Max % ADV</span>
+                            <strong>{liveTca.participationPct}%</strong>
+                          </div>
+                        </div>
+
+                        {activeProposal.state === 'ApprovedByPM' && (
+                          <div className="space-y-2">
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                              <select
+                                aria-label="OMS dispatch channel"
+                                value={omsChannel}
+                                onChange={(e) => setOmsChannel(e.target.value as OmsDispatchReceipt['omsChannel'])}
+                                className="px-2 py-1.5 border border-slate-300 rounded bg-white"
+                              >
+                                <option value="BOTH">REST OMS + FIX 4.4</option>
+                                <option value="FIX_4_4">FIX 4.4 Gateway Only</option>
+                                <option value="REST_OMS">REST OMS Only</option>
+                              </select>
+                              <select
+                                aria-label="EMS broker destination"
+                                value={omsBroker}
+                                onChange={(e) => setOmsBroker(e.target.value)}
+                                className="px-2 py-1.5 border border-slate-300 rounded bg-white"
+                              >
+                                <option value="Goldman Sachs Electronic (GSET)">Goldman Sachs (GSET)</option>
+                                <option value="Morgan Stanley Electronic (MSET)">Morgan Stanley (MSET)</option>
+                                <option value="JPMorgan AlgoX (JPMX)">JPMorgan AlgoX (JPMX)</option>
+                              </select>
+                              <select
+                                aria-label="EMS execution algorithm"
+                                value={omsAlgo}
+                                onChange={(e) => setOmsAlgo(e.target.value as ExecutionAlgo)}
+                                className="px-2 py-1.5 border border-slate-300 rounded bg-white font-mono"
+                              >
+                                <option value="VWAP">VWAP</option>
+                                <option value="TWAP">TWAP</option>
+                                <option value="IS_ARRIVAL">IS_ARRIVAL</option>
+                                <option value="LIQUIDITY_SEEK">LIQUIDITY_SEEK</option>
+                              </select>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={async () => {
+                                setBusy(true);
+                                setWorkflowMsg(null);
+                                try {
+                                  const res = await onDispatchOms({
+                                    proposalId: activeProposal.proposalId,
+                                    omsChannel,
+                                    broker: omsBroker,
+                                    algo: omsAlgo,
+                                  });
+                                  setWorkflowMsg({
+                                    type: 'ok',
+                                    text: `Dispatched ${res.dispatchId} via ${res.omsChannel} (${res.fixMessages.length} FIX 4.4 message(s), T+1 allocations ready).`,
+                                  });
+                                } catch (err) {
+                                  setWorkflowMsg({
+                                    type: 'err',
+                                    text: err instanceof Error ? err.message : 'OMS dispatch failed.',
+                                  });
+                                } finally {
+                                  setBusy(false);
+                                }
+                              }}
+                              className="w-full py-2 px-4 text-xs font-semibold text-white bg-emerald-700 rounded hover:bg-emerald-800 whitespace-nowrap"
+                            >
+                              Dispatch via EMS / OMS ({omsChannel})
+                            </button>
+                          </div>
+                        )}
+
+                        {activeProposal.state === 'ExportedToOMS' && (
+                          <div className="space-y-2 text-[11px]">
+                            <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded text-emerald-800 font-medium">
+                              Routed to downstream OMS/EMS ({activeProposal.omsExportId}). T+1 settlement & FIX 4.4 tags sealed.
+                            </div>
+                            {receipt && (
+                              <div className="space-y-2">
+                                <div className="bg-slate-900 text-emerald-300 font-mono text-[10px] p-2.5 rounded overflow-x-auto space-y-1">
+                                  <div className="text-slate-400">FIX 4.4 NewOrderSingle (MsgType=D · {receipt.broker} · {receipt.algo}):</div>
+                                  {receipt.fixMessages.map((msg, i) => (
+                                    <div key={i} className="whitespace-nowrap">{msg}</div>
+                                  ))}
+                                </div>
+                                <div className="bg-white border border-slate-200 rounded p-2">
+                                  <div className="font-semibold text-slate-700 mb-1">T+1 Custodial Allocations</div>
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 font-mono text-[10px] text-slate-600">
+                                    {receipt.allocations.map((al, idx) => (
+                                      <div key={idx}>
+                                        {al.account}: {al.side} {al.quantity.toLocaleString()} {al.symbol} ({al.settlementDate})
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Audit History */}
