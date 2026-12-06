@@ -1,6 +1,22 @@
 import React, { useState } from 'react';
-import { Activity, CheckCircle2, Database, Download, FileSpreadsheet, Lock, Server, Shield } from 'lucide-react';
-import { AuthSessionInfo } from '../domain/types';
+import {
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
+  Database,
+  Download,
+  FileSpreadsheet,
+  Lock,
+  Server,
+  Shield,
+} from 'lucide-react';
+import {
+  ApprovalCategory,
+  AuthSessionInfo,
+  Classification,
+  DataSourceHealth,
+  Role,
+} from '../domain/types';
 import { EntitledPortfolioItem, WorkspaceData } from '../types/workspace';
 import { formatCurrency, formatDateTime, formatPct } from '../utils/formatters';
 
@@ -18,12 +34,28 @@ interface ExcelUdfEvalResult {
 interface GovernanceViewProps {
   data: WorkspaceData;
   onRemediateException: (exceptionId: string, note: string) => Promise<void>;
+  onRequestApproval?: (payload: {
+    category: ApprovalCategory;
+    title: string;
+    portfolioId: string;
+    payloadSummary: string;
+    metadata?: Record<string, string>;
+  }) => Promise<void>;
   onUpdateEntitlement: (
     targetUserId: string,
     portfolioId: string,
     grant: boolean,
     expiresInHours?: number
   ) => Promise<void>;
+  onUpdateRole?: (payload: {
+    targetUserId: string;
+    role?: Role;
+    clearance?: Classification;
+    canExport?: boolean;
+    delegatedAdmin?: boolean;
+  }) => Promise<void>;
+  onAttestAccessReview?: (attestationNote?: string) => Promise<void>;
+  onToggleSourceStatus?: (sourceId: string, status: DataSourceHealth['status']) => Promise<void>;
   onProcessCorporateAction: (actionId: string) => Promise<void>;
   onReplayEvent: (eventId: string) => Promise<void>;
   onUpdateTenantTier: (tenantTier: AuthSessionInfo['tenantTier']) => Promise<void>;
@@ -38,7 +70,11 @@ type GovSubTab = 'exceptions' | 'pipeline' | 'operations' | 'entitlements' | 'an
 export const GovernanceView: React.FC<GovernanceViewProps> = ({
   data,
   onRemediateException,
+  onRequestApproval,
   onUpdateEntitlement,
+  onUpdateRole,
+  onAttestAccessReview,
+  onToggleSourceStatus,
   onProcessCorporateAction,
   onReplayEvent,
   onUpdateTenantTier,
@@ -59,6 +95,10 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
   const [udfFormula, setUdfFormula] = useState('=CS.NAV("PF_456")');
   const [udfEvalResult, setUdfEvalResult] = useState<ExcelUdfEvalResult | null>(null);
   const [udfBusy, setUdfBusy] = useState(false);
+  const [sourceBusyId, setSourceBusyId] = useState<string | null>(null);
+  const [roleBusyId, setRoleBusyId] = useState<string | null>(null);
+  const [reviewNote, setReviewNote] = useState('');
+  const [reviewBusy, setReviewBusy] = useState(false);
 
   const handleRemediate = async (exceptionId: string) => {
     const note = notes[exceptionId]?.trim();
@@ -272,16 +312,16 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
               </div>
 
               {ex.status === 'OPEN' ? (
-                <div className="flex gap-2 pt-2 border-t border-slate-100">
+                <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-100">
                   <input
                     type="text"
                     value={notes[ex.exceptionId] ?? ''}
                     onChange={(e) =>
                       setNotes((prev) => ({ ...prev, [ex.exceptionId]: e.target.value }))
                     }
-                    placeholder="Data steward remediation action (e.g. Verified ISIN override or switched feed)..."
+                    placeholder="Data steward remediation action or HITL override rationale..."
                     aria-label={`Remediation note for ${ex.exceptionId}`}
-                    className="flex-1 px-3 py-1.5 text-xs border border-slate-300 rounded"
+                    className="flex-1 min-w-60 px-3 py-1.5 text-xs border border-slate-300 rounded"
                   />
                   <button
                     type="button"
@@ -291,6 +331,38 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
                   >
                     Mark Remediated
                   </button>
+                  {onRequestApproval && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setStatusMsg(null);
+                        try {
+                          const noteText =
+                            (notes[ex.exceptionId] ?? '').trim() ||
+                            `Requested manual curated override for ${ex.recordKey} (${ex.exceptionId}).`;
+                          await onRequestApproval({
+                            category: 'DATA_OVERRIDE',
+                            title: `Data Quality Override · ${ex.recordKey}`,
+                            portfolioId: 'pf_456',
+                            payloadSummary: noteText,
+                            metadata: { exceptionId: ex.exceptionId },
+                          });
+                          setStatusMsg({
+                            type: 'ok',
+                            text: `Submitted HITL Data Override approval request for ${ex.exceptionId} (review in Compliance & Approvals queue).`,
+                          });
+                        } catch (err) {
+                          setStatusMsg({
+                            type: 'err',
+                            text: err instanceof Error ? err.message : 'Unable to request data override.',
+                          });
+                        }
+                      }}
+                      className="px-3 py-1.5 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-300 rounded hover:bg-amber-100 whitespace-nowrap"
+                    >
+                      Request HITL Data Override
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="text-xs text-emerald-700 pt-2 border-t border-slate-100 inline-flex items-center gap-1.5">
@@ -478,6 +550,21 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
       {/* SOURCES, CORPORATE ACTIONS & MODEL REGISTRY */}
       {subTab === 'operations' && (
         <div className="space-y-6">
+          {data.marketDataOutage.degraded && (
+            <div
+              role="alert"
+              className="px-4 py-3 text-xs rounded-md border bg-amber-50 border-amber-300 text-amber-950 flex items-start gap-2.5"
+            >
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <div>
+                <div className="font-semibold">
+                  Vendor Feed Outage Active ({Object.values(data.quotes).filter((q) => q.qualityStatus === 'STALE').length} Stale Quotes)
+                </div>
+                <p className="mt-0.5">{data.marketDataOutage.bannerMessage}</p>
+              </div>
+            </div>
+          )}
+
           {/* Corporate Actions Processor */}
           <div className="bg-white border border-slate-200 rounded-md overflow-x-auto">
             <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
@@ -558,10 +645,10 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
           <div className="bg-white border border-slate-200 rounded-md overflow-x-auto">
             <div className="px-5 py-3.5 border-b border-slate-200">
               <h2 className="text-sm font-semibold text-slate-900">
-                Data Sources & Vendor License Registry
+                Data Sources & Vendor License Registry (Tech Spec §15 Feed Resilience)
               </h2>
               <p className="text-[11px] text-slate-500">
-                Feed health SLAs, licensing posture, and pre-retrieval AI indexing permissions.
+                Feed health SLAs, licensing posture, pre-retrieval AI indexing permissions, and vendor outage simulation controls.
               </p>
             </div>
             <table className="w-full text-left border-collapse text-xs">
@@ -574,6 +661,7 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
                   <th className="py-2.5 px-4">SLA Target</th>
                   <th className="py-2.5 px-4 text-right">Records</th>
                   <th className="py-2.5 px-4">Status</th>
+                  {onToggleSourceStatus && <th className="py-2.5 px-4 text-right">Outage Control</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -595,10 +683,60 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
                       {src.recordsIngested.toLocaleString()}
                     </td>
                     <td className="py-2.5 px-4 font-mono font-semibold text-[11px]">
-                      <span className={src.status === 'HEALTHY' ? 'text-emerald-700' : 'text-amber-700'}>
+                      <span
+                        className={
+                          src.status === 'HEALTHY'
+                            ? 'text-emerald-700'
+                            : src.status === 'OUTAGE'
+                            ? 'text-red-700'
+                            : 'text-amber-700'
+                        }
+                      >
                         {src.status}
                       </span>
                     </td>
+                    {onToggleSourceStatus && (
+                      <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          disabled={sourceBusyId === src.sourceId}
+                          onClick={async () => {
+                            setStatusMsg(null);
+                            setSourceBusyId(src.sourceId);
+                            const next: DataSourceHealth['status'] =
+                              src.status === 'OUTAGE' ? 'HEALTHY' : 'OUTAGE';
+                            try {
+                              await onToggleSourceStatus(src.sourceId, next);
+                              setStatusMsg({
+                                type: next === 'OUTAGE' ? 'err' : 'ok',
+                                text:
+                                  next === 'OUTAGE'
+                                    ? `${src.name} transitioned to OUTAGE. Cached quotes marked STALE; live rebalance/OMS dispatch blocked.`
+                                    : `${src.name} restored to HEALTHY sync.`,
+                              });
+                            } catch (err) {
+                              setStatusMsg({
+                                type: 'err',
+                                text: err instanceof Error ? err.message : 'Unable to update source status.',
+                              });
+                            } finally {
+                              setSourceBusyId(null);
+                            }
+                          }}
+                          className={`px-2.5 py-1 text-[11px] font-medium rounded border whitespace-nowrap disabled:opacity-50 ${
+                            src.status === 'OUTAGE'
+                              ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                              : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          {sourceBusyId === src.sourceId
+                            ? 'Updating...'
+                            : src.status === 'OUTAGE'
+                            ? 'Restore Healthy'
+                            : 'Simulate Outage'}
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -610,7 +748,7 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
             <div className="px-5 py-3.5 border-b border-slate-200">
               <h2 className="text-sm font-semibold text-slate-900">Model & Rule Engine Registry</h2>
               <p className="text-[11px] text-slate-500">
-                Versioned analytical engines bound to every deterministic risk, attribution, compliance, and Copilot output.
+                Versioned analytical engines bound to every deterministic risk, attribution, compliance, and Copilot output. Shadow models require HITL promotion approval.
               </p>
             </div>
             <table className="w-full text-left border-collapse text-xs">
@@ -634,12 +772,54 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
                     <td className="py-2.5 px-4 font-mono font-semibold text-blue-800">{m.version}</td>
                     <td className="py-2.5 px-4 font-mono text-[11px] text-slate-700">{m.category}</td>
                     <td className="py-2.5 px-4 text-slate-700">{m.owner}</td>
-                    <td className="py-2.5 px-4 font-mono text-[11px] font-semibold text-emerald-700">
-                      {m.validationStatus}
+                    <td className="py-2.5 px-4 font-mono text-[11px] font-semibold">
+                      <span
+                        className={
+                          m.validationStatus === 'PRODUCTION' ? 'text-emerald-700' : 'text-amber-700'
+                        }
+                      >
+                        {m.validationStatus}
+                      </span>
                     </td>
                     <td className="py-2.5 px-4 text-slate-600">
-                      <div>Validated {m.lastValidated}</div>
-                      <div className="text-[11px] text-slate-500">{m.notes}</div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div>Validated {m.lastValidated}</div>
+                          <div className="text-[11px] text-slate-500">{m.notes}</div>
+                        </div>
+                        {m.validationStatus === 'SHADOW' && onRequestApproval && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setStatusMsg(null);
+                              try {
+                                await onRequestApproval({
+                                  category: 'MODEL_CHANGE',
+                                  title: `Promote ${m.name} (${m.version}) to PRODUCTION`,
+                                  portfolioId: 'pf_456',
+                                  payloadSummary: `Promote candidate shadow model ${m.modelId} (${m.version}) following VaR backtest and risk validation.`,
+                                  metadata: {
+                                    modelId: m.modelId,
+                                    targetStatus: 'PRODUCTION',
+                                  },
+                                });
+                                setStatusMsg({
+                                  type: 'ok',
+                                  text: `Submitted MODEL_CHANGE HITL approval to promote ${m.version} to PRODUCTION.`,
+                                });
+                              } catch (err) {
+                                setStatusMsg({
+                                  type: 'err',
+                                  text: err instanceof Error ? err.message : 'Unable to request model promotion.',
+                                });
+                              }
+                            }}
+                            className="px-2.5 py-1 text-[11px] font-semibold text-white bg-blue-800 rounded hover:bg-blue-900 whitespace-nowrap"
+                          >
+                            Request Model Promotion
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -748,116 +928,348 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
         </div>
       )}
 
-      {/* ENTITLEMENT MATRIX */}
-      {subTab === 'entitlements' && (
-        <div className="bg-white border border-slate-200 rounded-md overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-xs text-slate-700">
-              <Shield className="w-4 h-4 text-blue-800 shrink-0" />
-              <span>
-                {data.activeUser.roles.includes('administrator')
-                  ? 'Administrator Mode: Select grant TTL below and click any portfolio grant to modify entitlements live.'
-                  : 'Read-Only Matrix: Switch to Elena Rostova (Administrator) to grant permanent or time-bound elevated access.'}
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center gap-3 text-xs">
-              {(data.activeUser.roles.includes('administrator') ||
-                data.activeUser.roles.includes('compliance_officer')) && (
-                data.authSession.mfaVerified ? (
-                  <span className="px-2 py-1 text-[11px] font-mono bg-emerald-50 border border-emerald-200 text-emerald-800 rounded">
-                    MFA Attested ({data.authSession.mfaMethod})
+      {/* ENTITLEMENT MATRIX & PERIODIC ACCESS REVIEWS */}
+      {subTab === 'entitlements' && (() => {
+        const isAdminActor =
+          data.activeUser.roles.includes('administrator') ||
+          Boolean(data.activeUser.attributes.delegatedAdmin);
+        const canCertify =
+          isAdminActor || data.activeUser.roles.includes('compliance_officer');
+        const allRoles: Role[] = [
+          'portfolio_manager',
+          'risk_analyst',
+          'research_analyst',
+          'compliance_officer',
+          'operations_user',
+          'read_only_viewer',
+          'administrator',
+        ];
+        const allClearances: Classification[] = ['INTERNAL', 'CONFIDENTIAL', 'RESTRICTED'];
+
+        return (
+          <div className="space-y-6">
+            <div className="bg-white border border-slate-200 rounded-md overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-xs text-slate-700">
+                  <Shield className="w-4 h-4 text-blue-800 shrink-0" />
+                  <span>
+                    {isAdminActor
+                      ? 'Administrator / Delegated Admin Mode: Edit roles, clearances, export flags, and time-bound portfolio grants live.'
+                      : 'Read-Only Matrix: Switch to Elena Rostova (Administrator) to modify RBAC roles, clearances, or portfolio grants.'}
                   </span>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await onVerifyMfa();
-                      setStatusMsg({ type: 'ok', text: 'Step-up FIDO2 WebAuthn MFA verified for privileged session.' });
-                    }}
-                    className="px-2.5 py-1 text-[11px] font-mono font-semibold bg-amber-50 border border-amber-300 text-amber-900 rounded hover:bg-amber-100 whitespace-nowrap"
+                </div>
+                <div className="flex flex-wrap items-center gap-3 text-xs">
+                  {(data.activeUser.roles.includes('administrator') ||
+                    data.activeUser.roles.includes('compliance_officer')) && (
+                    data.authSession.mfaVerified ? (
+                      <span className="px-2 py-1 text-[11px] font-mono bg-emerald-50 border border-emerald-200 text-emerald-800 rounded">
+                        MFA Attested ({data.authSession.mfaMethod})
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await onVerifyMfa();
+                          setStatusMsg({ type: 'ok', text: 'Step-up FIDO2 WebAuthn MFA verified for privileged session.' });
+                        }}
+                        className="px-2.5 py-1 text-[11px] font-mono font-semibold bg-amber-50 border border-amber-300 text-amber-900 rounded hover:bg-amber-100 whitespace-nowrap"
+                      >
+                        Verify Privileged MFA (FR-102)
+                      </button>
+                    )
+                  )}
+                  <label htmlFor="grant-ttl-select" className="text-[11px] text-slate-500 whitespace-nowrap shrink-0">
+                    Grant Mode (FR-107):
+                  </label>
+                  <select
+                    id="grant-ttl-select"
+                    value={grantDurationHours}
+                    onChange={(e) => setGrantDurationHours(Number(e.target.value))}
+                    className="px-2.5 py-1 text-xs border border-slate-300 rounded bg-white font-mono"
                   >
-                    Verify Privileged MFA (FR-102)
-                  </button>
-                )
-              )}
-              <label htmlFor="grant-ttl-select" className="text-[11px] text-slate-500 whitespace-nowrap shrink-0">
-                Grant Mode (FR-107):
-              </label>
-              <select
-                id="grant-ttl-select"
-                value={grantDurationHours}
-                onChange={(e) => setGrantDurationHours(Number(e.target.value))}
-                className="px-2.5 py-1 text-xs border border-slate-300 rounded bg-white font-mono"
-              >
-                <option value={24}>24h Time-Bound Elevated</option>
-                <option value={168}>7-Day Time-Bound Elevated</option>
-                <option value={0}>Permanent Entitlement</option>
-              </select>
-            </div>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 text-[11px] font-medium text-slate-500 bg-slate-50">
-                  <th className="py-2.5 px-4">Persona</th>
-                  <th className="py-2.5 px-4">Role & Clearance</th>
-                  <th className="py-2.5 px-4">Export</th>
-                  <th className="py-2.5 px-4">Approve Exc.</th>
-                  {allPortfolioIds.map((pid) => (
-                    <th key={pid} className="py-2.5 px-4 text-center font-mono">
-                      {pid.toUpperCase()}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {data.personas.map((p) => (
-                  <tr key={p.userId} className="hover:bg-slate-50">
-                    <td className="py-3 px-4">
-                      <div className="font-medium text-slate-900">{p.name}</div>
-                      <div className="text-[11px] text-slate-500">{p.title}</div>
-                    </td>
-                    <td className="py-3 px-4 font-mono text-[11px] text-slate-700">
-                      {p.roles.join(', ')} · {p.attributes.clearance}
-                    </td>
-                    <td className="py-3 px-4">{p.attributes.canExport ? 'Yes' : 'No'}</td>
-                    <td className="py-3 px-4">{p.attributes.canApproveExceptions ? 'Yes' : 'No'}</td>
-                    {allPortfolioIds.map((pid) => {
-                      const permanentGrant = p.attributes.entitledPortfolios.includes(pid);
-                      const elevated = p.attributes.elevatedAccessGrants?.find(
-                        (g) => g.portfolioId === pid && new Date(g.expiresAt).getTime() > Date.now()
-                      );
-                      const granted = permanentGrant || Boolean(elevated);
-                      return (
-                        <td key={pid} className="py-3 px-4 text-center">
-                          <button
-                            type="button"
-                            onClick={() => handleToggleEntitlement(p.userId, pid, granted)}
-                            className={`px-2.5 py-1 text-[11px] font-mono rounded border ${
-                              elevated
-                                ? 'bg-blue-50 border-blue-300 text-blue-800'
-                                : granted
-                                ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                                : 'bg-slate-50 border-slate-200 text-slate-400'
-                            }`}
-                          >
-                            {elevated ? 'TEMP ALLOW' : granted ? 'ALLOW' : 'DENY'}
-                          </button>
-                          {elevated && (
-                            <div className="text-[10px] font-mono text-blue-700 mt-0.5">
-                              TTL {formatDateTime(elevated.expiresAt).slice(5, 16)}
+                    <option value={24}>24h Time-Bound Elevated</option>
+                    <option value={168}>7-Day Time-Bound Elevated</option>
+                    <option value={0}>Permanent Entitlement</option>
+                  </select>
+                </div>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-[11px] font-medium text-slate-50 bg-slate-50">
+                      <th className="py-2.5 px-4">Persona</th>
+                      <th className="py-2.5 px-4">Role & Clearance (FR-103)</th>
+                      <th className="py-2.5 px-4">Export</th>
+                      <th className="py-2.5 px-4">Delegated Admin</th>
+                      {allPortfolioIds.map((pid) => (
+                        <th key={pid} className="py-2.5 px-4 text-center font-mono">
+                          {pid.toUpperCase()}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {data.personas.map((p) => (
+                      <tr key={p.userId} className="hover:bg-slate-50">
+                        <td className="py-3 px-4">
+                          <div className="font-medium text-slate-900">{p.name}</div>
+                          <div className="text-[11px] text-slate-500">{p.title}</div>
+                        </td>
+                        <td className="py-3 px-4 font-mono text-[11px] text-slate-700">
+                          {isAdminActor && onUpdateRole ? (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <select
+                                aria-label={`Role for ${p.name}`}
+                                disabled={roleBusyId === p.userId}
+                                value={p.roles[0]}
+                                onChange={async (e) => {
+                                  setRoleBusyId(p.userId);
+                                  setStatusMsg(null);
+                                  try {
+                                    await onUpdateRole({
+                                      targetUserId: p.userId,
+                                      role: e.target.value as Role,
+                                    });
+                                    setStatusMsg({
+                                      type: 'ok',
+                                      text: `Updated ${p.name} primary role to ${e.target.value}.`,
+                                    });
+                                  } catch (err) {
+                                    setStatusMsg({
+                                      type: 'err',
+                                      text: err instanceof Error ? err.message : 'Role update failed.',
+                                    });
+                                  } finally {
+                                    setRoleBusyId(null);
+                                  }
+                                }}
+                                className="px-1.5 py-1 text-[11px] border border-slate-300 rounded bg-white"
+                              >
+                                {allRoles.map((r) => (
+                                  <option key={r} value={r}>
+                                    {r}
+                                  </option>
+                                ))}
+                              </select>
+                              <select
+                                aria-label={`Clearance for ${p.name}`}
+                                disabled={roleBusyId === p.userId}
+                                value={p.attributes.clearance}
+                                onChange={async (e) => {
+                                  setRoleBusyId(p.userId);
+                                  setStatusMsg(null);
+                                  try {
+                                    await onUpdateRole({
+                                      targetUserId: p.userId,
+                                      clearance: e.target.value as Classification,
+                                    });
+                                    setStatusMsg({
+                                      type: 'ok',
+                                      text: `Updated ${p.name} clearance to ${e.target.value}.`,
+                                    });
+                                  } catch (err) {
+                                    setStatusMsg({
+                                      type: 'err',
+                                      text: err instanceof Error ? err.message : 'Clearance update failed.',
+                                    });
+                                  } finally {
+                                    setRoleBusyId(null);
+                                  }
+                                }}
+                                className="px-1.5 py-1 text-[11px] border border-slate-300 rounded bg-white"
+                              >
+                                {allClearances.map((c) => (
+                                  <option key={c} value={c}>
+                                    {c}
+                                  </option>
+                                ))}
+                              </select>
                             </div>
+                          ) : (
+                            <span>
+                              {p.roles.join(', ')} · {p.attributes.clearance}
+                            </span>
                           )}
                         </td>
-                      );
-                    })}
-                  </tr>
+                        <td className="py-3 px-4">
+                          {isAdminActor && onUpdateRole ? (
+                            <button
+                              type="button"
+                              disabled={roleBusyId === p.userId}
+                              onClick={async () => {
+                                setRoleBusyId(p.userId);
+                                setStatusMsg(null);
+                                try {
+                                  await onUpdateRole({
+                                    targetUserId: p.userId,
+                                    canExport: !p.attributes.canExport,
+                                  });
+                                  setStatusMsg({
+                                    type: 'ok',
+                                    text: `Set export permission for ${p.name} to ${!p.attributes.canExport}.`,
+                                  });
+                                } finally {
+                                  setRoleBusyId(null);
+                                }
+                              }}
+                              className={`px-2 py-0.5 text-[11px] font-mono rounded border ${
+                                p.attributes.canExport
+                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                  : 'bg-slate-50 border-slate-200 text-slate-500'
+                              }`}
+                            >
+                              {p.attributes.canExport ? 'Yes' : 'No'}
+                            </button>
+                          ) : (
+                            <span>{p.attributes.canExport ? 'Yes' : 'No'}</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4">
+                          {isAdminActor && onUpdateRole ? (
+                            <button
+                              type="button"
+                              disabled={roleBusyId === p.userId}
+                              onClick={async () => {
+                                setRoleBusyId(p.userId);
+                                setStatusMsg(null);
+                                try {
+                                  await onUpdateRole({
+                                    targetUserId: p.userId,
+                                    delegatedAdmin: !p.attributes.delegatedAdmin,
+                                  });
+                                  setStatusMsg({
+                                    type: 'ok',
+                                    text: `Updated delegated admin for ${p.name} -> ${!p.attributes.delegatedAdmin}.`,
+                                  });
+                                } finally {
+                                  setRoleBusyId(null);
+                                }
+                              }}
+                              className={`px-2 py-0.5 text-[11px] font-mono rounded border ${
+                                p.attributes.delegatedAdmin
+                                  ? 'bg-blue-50 border-blue-300 text-blue-800'
+                                  : 'bg-slate-50 border-slate-200 text-slate-500'
+                              }`}
+                            >
+                              {p.attributes.delegatedAdmin ? 'DELEGATED' : 'Standard'}
+                            </button>
+                          ) : (
+                            <span>{p.attributes.delegatedAdmin ? 'DELEGATED' : 'Standard'}</span>
+                          )}
+                        </td>
+                        {allPortfolioIds.map((pid) => {
+                          const permanentGrant = p.attributes.entitledPortfolios.includes(pid);
+                          const elevated = p.attributes.elevatedAccessGrants?.find(
+                            (g) => g.portfolioId === pid && new Date(g.expiresAt).getTime() > Date.now()
+                          );
+                          const granted = permanentGrant || Boolean(elevated);
+                          return (
+                            <td key={pid} className="py-3 px-4 text-center">
+                              <button
+                                type="button"
+                                onClick={() => handleToggleEntitlement(p.userId, pid, granted)}
+                                className={`px-2.5 py-1 text-[11px] font-mono rounded border ${
+                                  elevated
+                                    ? 'bg-blue-50 border-blue-300 text-blue-800'
+                                    : granted
+                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                    : 'bg-slate-50 border-slate-200 text-slate-400'
+                                }`}
+                              >
+                                {elevated ? 'TEMP ALLOW' : granted ? 'ALLOW' : 'DENY'}
+                              </button>
+                              {elevated && (
+                                <div className="text-[10px] font-mono text-blue-700 mt-0.5">
+                                  TTL {formatDateTime(elevated.expiresAt).slice(5, 16)}
+                                </div>
+                              )}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Periodic Access Review Attestation (FR-107) */}
+            <div className="bg-white border border-slate-200 rounded-md p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    Periodic Access Reviews & Least-Privilege Attestation (FR-107)
+                  </h2>
+                  <p className="text-[11px] text-slate-500">
+                    Quarterly certification of role scope, clearances, delegated admin authority, and expiring time-bound grants.
+                  </p>
+                </div>
+                <span className="text-[11px] font-mono text-slate-500">
+                  {data.accessReviews.length} certification(s) recorded
+                </span>
+              </div>
+
+              {onAttestAccessReview && (
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="text"
+                    value={reviewNote}
+                    onChange={(e) => setReviewNote(e.target.value)}
+                    placeholder="Quarterly attestation scope / exception sign-off note..."
+                    aria-label="Access review attestation note"
+                    className="flex-1 min-w-60 px-3 py-1.5 text-xs border border-slate-300 rounded"
+                  />
+                  <button
+                    type="button"
+                    disabled={!canCertify || reviewBusy}
+                    onClick={async () => {
+                      setStatusMsg(null);
+                      setReviewBusy(true);
+                      try {
+                        await onAttestAccessReview(reviewNote.trim() || undefined);
+                        setReviewNote('');
+                        setStatusMsg({
+                          type: 'ok',
+                          text: 'Certified firmwide least-privilege RBAC/ABAC access review.',
+                        });
+                      } catch (err) {
+                        setStatusMsg({
+                          type: 'err',
+                          text: err instanceof Error ? err.message : 'Access review certification denied.',
+                        });
+                      } finally {
+                        setReviewBusy(false);
+                      }
+                    }}
+                    className="px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-800 rounded hover:bg-blue-900 disabled:opacity-40 whitespace-nowrap"
+                  >
+                    {reviewBusy ? 'Certifying...' : 'Certify Access Review (FR-107)'}
+                  </button>
+                </div>
+              )}
+
+              <div className="divide-y divide-slate-100 border border-slate-200 rounded">
+                {data.accessReviews.map((rev) => (
+                  <div key={rev.reviewId} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div>
+                      <div className="font-semibold text-slate-900">
+                        {rev.reviewId} · Certified by {rev.reviewedBy} ({rev.reviewerRole})
+                      </div>
+                      <div className="text-[11px] text-slate-600 mt-0.5">{rev.attestationNote}</div>
+                    </div>
+                    <div className="text-right font-mono text-[11px] text-slate-500">
+                      <div>{formatDateTime(rev.reviewedAt)}</div>
+                      <div>
+                        {rev.personasReviewed} personas · {rev.elevatedGrantsActive} temp grant(s)
+                      </div>
+                    </div>
+                  </div>
                 ))}
-              </tbody>
-            </table>
+              </div>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* ANALYTICS API, EXCEL ADD-IN, MULTI-TENANT & OBSERVABILITY */}
       {subTab === 'analytics_api' && (() => {
@@ -1168,23 +1580,23 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
               </div>
             </div>
 
-            {/* Platform Observability & OpenTelemetry Request Logs */}
+            {/* Platform Observability, Rate Limits & Durable State Storage */}
             <div className="bg-white border border-slate-200 rounded-md overflow-hidden">
               <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
-                    <Activity className="w-4 h-4 text-blue-800" /> Live Platform Observability & SLO Telemetry
+                    <Activity className="w-4 h-4 text-blue-800" /> Live Platform Observability & Persistence Posture
                   </h2>
                   <p className="text-[11px] text-slate-500">
-                    OpenTelemetry-aligned API metrics, correlation IDs, rate limit budget, and error tracking.
+                    OpenTelemetry-aligned API metrics, per-tier rate budgets ({data.rateLimits.interactiveRpm} RPM interactive · {data.rateLimits.copilotRpm} RPM Copilot · {data.rateLimits.exportPerHour}/hr exports), and atomic disk durability ({data.persistenceMeta.storagePath}).
                   </p>
                 </div>
                 <span className="text-[11px] font-mono font-semibold text-emerald-700">
-                  SLO Target: {obs.sloTargetAvailability} · Rate Limit: {obs.activeRateLimitRpm} RPM
+                  SLO {obs.sloTargetAvailability} · Durable: {data.persistenceMeta.durable ? 'ATOMIC_JSON' : 'MEMORY'}
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 p-4 bg-slate-50 border-b border-slate-200 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-6 gap-3 p-4 bg-slate-50 border-b border-slate-200 text-xs">
                 <div className="bg-white border border-slate-200 rounded p-3">
                   <div className="text-[11px] text-slate-500">API Requests</div>
                   <div className="text-base font-semibold font-mono tabular-nums text-slate-900 mt-0.5">
@@ -1210,9 +1622,17 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
                   </div>
                 </div>
                 <div className="bg-white border border-slate-200 rounded p-3">
-                  <div className="text-[11px] text-slate-500">Session Uptime</div>
-                  <div className="text-base font-semibold font-mono tabular-nums text-emerald-700 mt-0.5">
-                    {obs.uptimeSeconds}s
+                  <div className="text-[11px] text-slate-500">Rate Limit Quotas</div>
+                  <div className="text-xs font-semibold font-mono tabular-nums text-slate-900 mt-1">
+                    {data.rateLimits.interactiveRpm}/{data.rateLimits.copilotRpm}/{data.rateLimits.exportPerHour}
+                  </div>
+                </div>
+                <div className="bg-white border border-slate-200 rounded p-3">
+                  <div className="text-[11px] text-slate-500">Last Persisted</div>
+                  <div className="text-xs font-semibold font-mono tabular-nums text-emerald-700 mt-1">
+                    {data.persistenceMeta.lastSavedAt
+                      ? formatDateTime(data.persistenceMeta.lastSavedAt).slice(11, 19)
+                      : 'Seed Ready'}
                   </div>
                 </div>
               </div>

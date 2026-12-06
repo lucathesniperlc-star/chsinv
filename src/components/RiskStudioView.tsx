@@ -1,10 +1,19 @@
 import React, { useState } from 'react';
-import { ArrowRight, Layers, Play, ShieldCheck, SlidersHorizontal } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  BookmarkPlus,
+  Layers,
+  Play,
+  ShieldCheck,
+  SlidersHorizontal,
+} from 'lucide-react';
 import {
   BatchScenarioRunResult,
   OptimizationConstraints,
   OptimizationResult,
   ScenarioRunResult,
+  StressScenario,
   WhatIfTrade,
 } from '../domain/types';
 import { EntitledPortfolioItem, WorkspaceData } from '../types/workspace';
@@ -52,6 +61,11 @@ interface RiskStudioViewProps {
     batchResult: BatchScenarioRunResult;
     skippedRestrictedIds: string[];
   }>;
+  onSaveScenario?: (payload: {
+    name: string;
+    description?: string;
+    shocks: StressScenario['shocks'];
+  }) => Promise<StressScenario>;
   onOptimizePortfolio: (payload: {
     portfolioId: string;
     constraints: OptimizationConstraints;
@@ -65,6 +79,7 @@ export const RiskStudioView: React.FC<RiskStudioViewProps> = ({
   onSelectPortfolio,
   onRunScenario,
   onRunBatchScenario,
+  onSaveScenario,
   onOptimizePortfolio,
   onSendOptimizedTradesToWhatIf,
 }) => {
@@ -109,6 +124,10 @@ export const RiskStudioView: React.FC<RiskStudioViewProps> = ({
   const [excludeRestricted, setExcludeRestricted] = useState(true);
   const [optResult, setOptResult] = useState<OptimizationResult | null>(null);
   const [optimizing, setOptimizing] = useState(false);
+  const [customScenarioName, setCustomScenarioName] = useState('');
+  const [customScenarioDesc, setCustomScenarioDesc] = useState('');
+  const [savingScenario, setSavingScenario] = useState(false);
+  const [riskFeedback, setRiskFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   if (!current) {
     return (
@@ -139,6 +158,7 @@ export const RiskStudioView: React.FC<RiskStudioViewProps> = ({
 
   const handleRun = async () => {
     setRunning(true);
+    setRiskFeedback(null);
     try {
       const res = await onRunScenario({
         portfolioId: current.portfolio.portfolioId,
@@ -147,6 +167,11 @@ export const RiskStudioView: React.FC<RiskStudioViewProps> = ({
         includeProposedProposal: includeProposed && Boolean(activeProposal),
       });
       setScenarioOutput(res);
+    } catch (err) {
+      setRiskFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Stress scenario run failed.',
+      });
     } finally {
       setRunning(false);
     }
@@ -155,19 +180,65 @@ export const RiskStudioView: React.FC<RiskStudioViewProps> = ({
   const handleRunBatch = async () => {
     if (!onRunBatchScenario) return;
     setBatchRunning(true);
+    setRiskFeedback(null);
     try {
       const res = await onRunBatchScenario({
         scenarioVersionId: selectedScenarioId,
         customShocks: buildCustomShocks(),
       });
       setBatchOutput(res);
+    } catch (err) {
+      setRiskFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Batch stress scenario failed.',
+      });
     } finally {
       setBatchRunning(false);
     }
   };
 
+  const handleSaveCustomScenario = async () => {
+    if (!onSaveScenario || !customScenarioName.trim()) return;
+    setSavingScenario(true);
+    setRiskFeedback(null);
+    try {
+      const saved = await onSaveScenario({
+        name: customScenarioName.trim(),
+        description:
+          customScenarioDesc.trim() ||
+          `Custom shock preset (EQ ${customEquity}%, Rates ${customRates > 0 ? `+${customRates}` : customRates}bps, Tech ${customTech}%).`,
+        shocks: {
+          equityPct: customEquity / 100,
+          ratesBps: customRates,
+          techGrowthPct: customTech / 100,
+          creditSpreadBps: customCreditBps,
+          physicalRiskPct: customPhysicalPct / 100,
+          usdFxPct: customFxPct / 100,
+          volatilityPts: customVolPts,
+          inflationBps: customInflationBps,
+          liquidityHaircutPct: customLiquidityPct / 100,
+        },
+      });
+      setSelectedScenarioId(saved.scenarioVersionId);
+      setCustomScenarioName('');
+      setCustomScenarioDesc('');
+      setRiskFeedback({
+        type: 'ok',
+        text: `Published immutable scenario "${saved.name}" (${saved.scenarioVersionId}).`,
+      });
+    } catch (err) {
+      setRiskFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to save custom scenario.',
+      });
+    } finally {
+      setSavingScenario(false);
+    }
+  };
+
   const handleRunOptimization = async () => {
     setOptimizing(true);
+    setRiskFeedback(null);
     try {
       const res = await onOptimizePortfolio({
         portfolioId: current.portfolio.portfolioId,
@@ -181,6 +252,11 @@ export const RiskStudioView: React.FC<RiskStudioViewProps> = ({
         },
       });
       setOptResult(res);
+    } catch (err) {
+      setRiskFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Constrained optimizer blocked or failed.',
+      });
     } finally {
       setOptimizing(false);
     }
@@ -188,6 +264,33 @@ export const RiskStudioView: React.FC<RiskStudioViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {data.marketDataOutage.degraded && (
+        <div
+          role="alert"
+          className="px-4 py-3 text-xs rounded-md border bg-amber-50 border-amber-300 text-amber-950 flex items-start gap-2.5"
+        >
+          <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+          <div>
+            <div className="font-semibold">
+              Market-Data Feed Degraded ({Object.values(data.quotes).filter((q) => q.qualityStatus === 'STALE').length} Stale Quotes)
+            </div>
+            <p className="mt-0.5">{data.marketDataOutage.bannerMessage}</p>
+          </div>
+        </div>
+      )}
+
+      {riskFeedback && (
+        <div
+          role="status"
+          className={`px-4 py-2.5 text-xs rounded-md border ${
+            riskFeedback.type === 'ok'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-red-50 border-red-200 text-red-800'
+          }`}
+        >
+          {riskFeedback.text}
+        </div>
+      )}
       {/* Header & Model Provenance */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4">
         <div className="flex items-center gap-4">
@@ -572,6 +675,46 @@ export const RiskStudioView: React.FC<RiskStudioViewProps> = ({
                 className="w-full"
               />
             </div>
+
+            {onSaveScenario && (
+              <div className="col-span-full pt-3 mt-1 border-t border-slate-200 flex flex-wrap items-end gap-2">
+                <div className="flex-1 min-w-44">
+                  <label htmlFor="custom-scen-name" className="block text-[11px] font-medium text-slate-600 mb-1">
+                    Scenario Version Name (FR-403)
+                  </label>
+                  <input
+                    id="custom-scen-name"
+                    type="text"
+                    value={customScenarioName}
+                    onChange={(e) => setCustomScenarioName(e.target.value)}
+                    placeholder="e.g. Stagflation + Credit Crunch Q1"
+                    className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white"
+                  />
+                </div>
+                <div className="flex-1 min-w-52">
+                  <label htmlFor="custom-scen-desc" className="block text-[11px] font-medium text-slate-600 mb-1">
+                    Methodology / Notes (Optional)
+                  </label>
+                  <input
+                    id="custom-scen-desc"
+                    type="text"
+                    value={customScenarioDesc}
+                    onChange={(e) => setCustomScenarioDesc(e.target.value)}
+                    placeholder="Rationale or IC review reference..."
+                    className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={savingScenario || !customScenarioName.trim()}
+                  onClick={handleSaveCustomScenario}
+                  className="px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 rounded hover:bg-emerald-800 inline-flex items-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <BookmarkPlus className="w-3.5 h-3.5" />
+                  {savingScenario ? 'Saving...' : 'Save Custom Scenario'}
+                </button>
+              </div>
+            )}
           </div>
         )}
 

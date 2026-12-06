@@ -11,6 +11,7 @@ import {
 import { FileSpreadsheet, FileText, Layers, Upload } from 'lucide-react';
 import {
   computeExposure,
+  computeLotReconciliation,
   computePortfolioSnapshot,
   validateHoldingsImportCsv,
 } from '../domain/portfolioEngine';
@@ -245,6 +246,11 @@ export const PortfoliosView: React.FC<PortfoliosViewProps> = ({
     [csvText, data.instruments]
   );
 
+  const lotReconciliation = useMemo(() => {
+    if (!displaySnapshot) return [];
+    return computeLotReconciliation(displaySnapshot, data.taxLots);
+  }, [displaySnapshot, data.taxLots]);
+
   if (!current || !displaySnapshot || !displayRisk) {
     return (
       <div className="bg-white border border-slate-200 rounded-md p-8 text-center">
@@ -391,6 +397,21 @@ export const PortfoliosView: React.FC<PortfoliosViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {data.marketDataOutage.degraded && (
+        <div
+          role="alert"
+          className="px-4 py-3 text-xs rounded-md border bg-amber-50 border-amber-300 text-amber-950 flex items-start gap-2.5"
+        >
+          <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+          <div>
+            <div className="font-semibold">
+              Market-Data Feed Outage ({Object.values(data.quotes).filter((q) => q.qualityStatus === 'STALE').length} Stale Quotes) · Cached Read-Only Valuation Active
+            </div>
+            <p className="mt-0.5">{data.marketDataOutage.bannerMessage}</p>
+          </div>
+        </div>
+      )}
+
       {/* Portfolio Header & Selector */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4">
         <div className="flex flex-wrap items-center gap-4">
@@ -685,6 +706,11 @@ export const PortfoliosView: React.FC<PortfoliosViewProps> = ({
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-800">
                       {formatCurrency(pos.price, pos.currency)}
+                      {data.quotes[pos.symbol]?.qualityStatus === 'STALE' && (
+                        <span className="ml-1.5 px-1 py-0.5 text-[10px] font-semibold bg-amber-100 text-amber-800 rounded">
+                          STALE
+                        </span>
+                      )}
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono tabular-nums font-medium text-slate-900">
                       {formatCurrency(pos.marketValueBase, 'USD', false)}
@@ -1556,6 +1582,64 @@ export const PortfoliosView: React.FC<PortfoliosViewProps> = ({
                         </tr>
                       );
                     })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-md overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Tax-Lot vs Golden Position Reconciliation (FR-206)
+                </h2>
+                <p className="text-[11px] text-slate-500">
+                  Verifies aggregated open tax-lot share quantities against authoritative Golden position quantities.
+                </p>
+              </div>
+              <span className="text-[11px] font-mono text-slate-500">
+                {lotReconciliation.filter((r) => r.status === 'RECONCILED').length}/{lotReconciliation.length} Reconciled
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 text-[11px] font-medium text-slate-500 bg-slate-50">
+                    <th className="py-2.5 px-4">Symbol</th>
+                    <th className="py-2.5 px-4 text-right">Golden Position Shares</th>
+                    <th className="py-2.5 px-4 text-right">Open Tax-Lot Sum</th>
+                    <th className="py-2.5 px-4 text-right">Variance</th>
+                    <th className="py-2.5 px-4">Reconciliation Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
+                  {lotReconciliation.map((row) => (
+                    <tr key={row.symbol} className="hover:bg-slate-50">
+                      <td className="py-2.5 px-4 font-semibold text-blue-800">{row.symbol}</td>
+                      <td className="py-2.5 px-4 text-right">{row.positionQuantity.toLocaleString()}</td>
+                      <td className="py-2.5 px-4 text-right">{row.openLotQuantity.toLocaleString()}</td>
+                      <td
+                        className={`py-2.5 px-4 text-right ${
+                          row.varianceQuantity === 0 ? 'text-slate-600' : 'text-amber-700 font-semibold'
+                        }`}
+                      >
+                        {row.varianceQuantity > 0 ? `+${row.varianceQuantity.toLocaleString()}` : row.varianceQuantity.toLocaleString()}
+                      </td>
+                      <td className="py-2.5 px-4 font-semibold">
+                        <span
+                          className={
+                            row.status === 'RECONCILED'
+                              ? 'text-emerald-700'
+                              : row.status === 'VARIANCE'
+                              ? 'text-amber-700'
+                              : 'text-slate-500'
+                          }
+                        >
+                          {row.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>

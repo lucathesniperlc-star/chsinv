@@ -12,6 +12,7 @@ import {
   buildExportPayload,
   computeDataQualityScorecard,
   computeExposure,
+  computeLotReconciliation,
   computePortfolioSnapshot,
   evaluateExcelUdfFormula,
   evaluateWatchlistAlerts,
@@ -29,8 +30,11 @@ import {
 } from './riskEngine';
 import {
   buildComplianceEvidencePack,
+  createApprovalRequest,
   evaluateCompliance,
   publishRuleVersion,
+  resolveBreachEvent,
+  runComplianceSweep,
   transitionRebalanceProposal,
 } from './complianceEngine';
 import {
@@ -54,6 +58,7 @@ import {
   PORTFOLIO_TRANSACTIONS,
   RESEARCH_DOCUMENTS,
   STRESS_SCENARIOS,
+  TAX_LOTS,
   USER_PERSONAS,
   YIELD_CURVE_UST,
 } from './seedData';
@@ -847,4 +852,125 @@ test('Excel UDF evaluator computes CS.NAV, CS.VAR, CS.EXPOSURE, CS.YIELD and enf
   });
   assert.equal(yieldRes.entitled, true);
   assert.ok(yieldRes.displayValue.endsWith('%'));
+});
+
+test('Compliance periodic sweep deduplicates active breaches and resolution enforces role & mandatory rationale', () => {
+  const snapshotsById = Object.fromEntries(
+    PORTFOLIOS.map((pf) => [
+      pf.portfolioId,
+      computePortfolioSnapshot(pf, INSTRUMENTS, MARKET_QUOTES, FX_RATES_TO_USD),
+    ])
+  );
+  const sweep1 = runComplianceSweep({
+    portfolios: PORTFOLIOS,
+    snapshotsById,
+    rules: COMPLIANCE_RULES,
+    existingBreaches: [],
+    nowIso: '2026-12-05T10:00:00Z',
+  });
+  assert.equal(sweep1.checkedPortfolios, PORTFOLIOS.length);
+  assert.ok(sweep1.breachFindingsCount >= 1);
+
+  const sweep2 = runComplianceSweep({
+    portfolios: PORTFOLIOS,
+    snapshotsById,
+    rules: COMPLIANCE_RULES,
+    existingBreaches: sweep1.allBreaches,
+    nowIso: '2026-12-05T10:05:00Z',
+  });
+  assert.equal(sweep2.breachFindingsCount, 0);
+
+  const openBreach = sweep1.newBreaches[0];
+  assert.throws(() => {
+    resolveBreachEvent(openBreach, '   ', 'Daniel Brooks', 'compliance_officer');
+  });
+  assert.throws(() => {
+    resolveBreachEvent(openBreach, 'Invalid actor', 'Claire Moreau', 'read_only_viewer');
+  });
+
+  const resolved = resolveBreachEvent(
+    openBreach,
+    'Rebalanced position weight below 35% threshold.',
+    'Daniel Brooks',
+    'compliance_officer'
+  );
+  assert.equal(resolved.status, 'RESOLVED');
+  assert.equal(resolved.rationale, 'Rebalanced position weight below 35% threshold.');
+});
+
+test('FR-505 creates approvals across all 5 categories with proper required approver roles and Tax-Lot reconciliation detects reconciled/variance states', () => {
+  const categories = [
+    'AI_TRADE_INTENT',
+    'COMPLIANCE_EXCEPTION',
+    'DATA_OVERRIDE',
+    'MODEL_CHANGE',
+    'SENSITIVE_EXPORT',
+  ] as const;
+
+  for (const cat of categories) {
+    const req = createApprovalRequest({
+      approvalId: `apr_${cat}`,
+      category: cat,
+      title: `Approval for ${cat}`,
+      requestedBy: 'Priya Nair',
+      portfolioId: 'pf_456',
+      payloadSummary: 'Governed sign-off request payload',
+      nowIso: '2026-12-05T10:00:00Z',
+    });
+    assert.equal(req.category, cat);
+    assert.equal(req.status, 'PENDING');
+    assert.ok(req.requiredApprovers.length >= 2);
+    assert.ok(req.slaDueAt);
+  }
+
+  const modelReq = createApprovalRequest({
+    approvalId: 'apr_mdl',
+    category: 'MODEL_CHANGE',
+    title: 'Promote Risk Model',
+    requestedBy: 'Arjun Mehta',
+    portfolioId: 'pf_456',
+    payloadSummary: 'Promote candidate rmv_8.0-rc1',
+  });
+  assert.equal(modelReq.requiredApprovers.includes('risk_analyst'), true);
+  assert.equal(modelReq.impact, 'HIGH');
+
+  const pf456 = PORTFOLIOS.find((p) => p.portfolioId === 'pf_456')!;
+  const snap456 = computePortfolioSnapshot(pf456, INSTRUMENTS, MARKET_QUOTES, FX_RATES_TO_USD);
+  const reconciliation = computeLotReconciliation(snap456, TAX_LOTS);
+  assert.equal(reconciliation.length, snap456.positions.length);
+
+  const syntheticSnap = {
+    ...snap456,
+    positions: [
+      { ...snap456.positions[0], symbol: 'LOT_MATCH', quantity: 500 },
+      { ...snap456.positions[0], symbol: 'LOT_DIFF', quantity: 500 },
+      { ...snap456.positions[0], symbol: 'LOT_NONE', quantity: 200 },
+    ],
+  };
+  const synthRecon = computeLotReconciliation(syntheticSnap, [
+    {
+      lotId: 'l1',
+      portfolioId: pf456.portfolioId,
+      symbol: 'LOT_MATCH',
+      acquiredDate: '2025-01-01',
+      quantity: 500,
+      unitCostLocal: 100,
+      totalCostBase: 50000,
+      term: 'LONG_TERM',
+    },
+    {
+      lotId: 'l2',
+      portfolioId: pf456.portfolioId,
+      symbol: 'LOT_DIFF',
+      acquiredDate: '2025-01-01',
+      quantity: 450,
+      unitCostLocal: 100,
+      totalCostBase: 45000,
+      term: 'LONG_TERM',
+    },
+  ]);
+  assert.equal(synthRecon.find((r) => r.symbol === 'LOT_MATCH')?.status, 'RECONCILED');
+  assert.equal(synthRecon.find((r) => r.symbol === 'LOT_DIFF')?.status, 'VARIANCE');
+  assert.equal(synthRecon.find((r) => r.symbol === 'LOT_DIFF')?.varianceQuantity, 50);
+  assert.equal(synthRecon.find((r) => r.symbol === 'LOT_NONE')?.status, 'NO_LOTS');
 });
